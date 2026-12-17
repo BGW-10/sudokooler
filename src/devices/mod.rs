@@ -114,6 +114,7 @@ impl DeviceRegistry {
 
         for driver in &self.drivers {
             let spec = driver.spec();
+
             if spec.name.trim().is_empty() {
                 bail!("invalid device '<unnamed>': name must not be empty");
             }
@@ -138,6 +139,7 @@ impl DeviceRegistry {
                 );
             }
 
+            // Validate init/shutdown control reports match the declared length and Report ID.
             let init = driver.init_reports()?;
             let shutdown = driver.shutdown_reports()?;
             for report in init.iter().chain(shutdown.iter()) {
@@ -210,6 +212,7 @@ pub fn format_hex(bytes: &[u8]) -> String {
     out
 }
 
+/// Parses a hex string (ignoring whitespace) and zero-pads it to `report_length` for unit tests.
 #[cfg(test)]
 pub(crate) fn decode_hex_packet(hex: &str, report_length: usize) -> Result<Vec<u8>> {
     use anyhow::Context;

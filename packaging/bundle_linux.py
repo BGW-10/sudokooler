@@ -41,17 +41,20 @@ def parse_args() -> argparse.Namespace:
 
 
 def read_cargo_version(repo_root: Path) -> str:
+    """Return the crate version from Cargo.toml, defaulting to 0.1.0."""
     cargo_toml = (repo_root / "Cargo.toml").read_text(encoding="utf-8")
     match = re.search(r'(?m)^version\s*=\s*"([^"]+)"', cargo_toml)
     return match.group(1) if match else "0.1.0"
 
 
 def write_lf_text(path: Path, content: str, mode: int) -> None:
+    """Write UTF-8 text normalized to Unix LF endings and apply POSIX permissions."""
     path.write_bytes(content.replace("\r\n", "\n").encode("utf-8"))
     os.chmod(path, mode)
 
 
 def build_tarball(repo_root: Path, binary_path: Path, out_dir: Path) -> Path:
+    """Create the portable `sudokooler-linux-x86_64.tar.gz` release archive."""
     out_dir.mkdir(parents=True, exist_ok=True)
     tar_path = out_dir / f"{TARBALL_ROOT}.tar.gz"
     if tar_path.exists():
@@ -87,6 +90,7 @@ def build_deb_from_binary(
     version: str,
     arch: str,
 ) -> Path:
+    """Assemble and build a `.deb` package with udev rules and a systemd unit via `dpkg-deb`."""
     if not shutil.which("dpkg-deb"):
         raise RuntimeError("dpkg-deb not found; run on Debian/Ubuntu with dpkg installed.")
 
@@ -198,6 +202,7 @@ def build_deb_from_binary(
 
 
 def validate_offline(repo_root: Path, arch: str) -> None:
+    """Validate `.tar.gz` and `.deb` packaging offline with a dummy executable."""
     with tempfile.TemporaryDirectory(prefix="sudokooler-linux-ci-") as tmp:
         tmp_path = Path(tmp)
         dummy_bin = tmp_path / "sudokooler"

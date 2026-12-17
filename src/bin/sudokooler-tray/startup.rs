@@ -5,6 +5,7 @@ use std::path::Path;
 /// Scheduled Task name used by both `sudokooler-tray` and the Windows installer.
 pub const TASK_NAME: &str = "sudokooler";
 
+/// Escapes XML special characters so arbitrary install paths stay valid in Task Scheduler XML.
 fn escape_xml(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars() {
@@ -20,6 +21,10 @@ fn escape_xml(raw: &str) -> String {
     out
 }
 
+/// Extracts the parent directory of a Windows path string.
+///
+/// Splits explicitly on both `\` and `/` instead of `Path::parent()` so unit tests pass on
+/// Linux hosts and drive roots like `C:\` retain their trailing backslash.
 fn windows_parent_dir(path: &str) -> &str {
     match path.rfind(['\\', '/']) {
         Some(idx) if idx == 2 && path.as_bytes().get(1) == Some(&b':') => &path[..=idx],
@@ -97,6 +102,7 @@ mod win32 {
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+    /// Returns `true` when the `sudokooler` logon Scheduled Task is currently registered.
     pub fn is_startup_enabled() -> bool {
         Command::new("schtasks.exe")
             .args(["/Query", "/TN", TASK_NAME])
@@ -105,6 +111,7 @@ mod win32 {
             .is_ok_and(|out| out.status.success())
     }
 
+    /// Creates or deletes the `sudokooler` logon Scheduled Task via `schtasks.exe`.
     pub fn set_startup_enabled(enable: bool, exe_path: &Path) -> Result<()> {
         if !enable {
             let output = Command::new("schtasks.exe")
@@ -123,8 +130,9 @@ mod win32 {
         let temp_xml =
             std::env::temp_dir().join(format!("sudokooler_task_{}.xml", std::process::id()));
 
+        // `schtasks.exe /XML` expects UTF-16LE with BOM to match `encoding="UTF-16"`.
         let mut utf16_bytes = Vec::with_capacity(2 + xml.len() * 2);
-        utf16_bytes.extend_from_slice(&[0xFF, 0xFE]); // UTF-16LE BOM
+        utf16_bytes.extend_from_slice(&[0xFF, 0xFE]);
         for unit in xml.encode_utf16() {
             utf16_bytes.extend_from_slice(&unit.to_le_bytes());
         }
@@ -150,9 +158,11 @@ mod win32 {
                 "failed to register startup task (administrator privileges may be required): {detail}"
             );
         }
+
         Ok(())
     }
 
+    /// Returns `true` when the current process token has elevated Administrator privileges.
     pub fn is_elevated() -> bool {
         let mut token = HANDLE::default();
         // SAFETY: `GetCurrentProcess` returns a pseudo-handle; `token` is wrapped in `OwnedHandle`.
@@ -160,6 +170,7 @@ mod win32 {
             return false;
         }
         let _token_guard = OwnedHandle(token);
+
         let mut elevation = TOKEN_ELEVATION::default();
         let mut returned_len = 0u32;
         // SAFETY: `token` is valid for `TOKEN_QUERY`; `elevation` matches `TokenElevation` size.
@@ -173,18 +184,22 @@ mod win32 {
             )
         }
         .is_ok();
+
         ok && elevation.TokenIsElevated != 0
     }
 
+    /// Relaunches the current executable with UAC elevation (`runas`) and `--replace`.
     pub fn relaunch_elevated() -> Result<bool> {
         let exe = std::env::current_exe().context("cannot determine current executable path")?;
         let verb = to_wide_null("runas");
         let file = to_wide_null(&exe.to_string_lossy());
         let params = to_wide_null("--replace");
         let dir = exe.parent().map(|p| to_wide_null(&p.to_string_lossy()));
-        let dir_ptr = dir
-            .as_ref()
-            .map_or_else(PCWSTR::null, |d| PCWSTR(d.as_ptr()));
+        let dir_ptr = match dir.as_ref() {
+            Some(d) => PCWSTR(d.as_ptr()),
+            None => PCWSTR::null(),
+        };
+
         // SAFETY: `verb`, `file`, `params`, and `dir` are NUL-terminated UTF-16 strings.
         let res = unsafe {
             ShellExecuteW(
@@ -196,22 +211,31 @@ mod win32 {
                 SW_SHOWNORMAL,
             )
         };
+        // Win32 `ShellExecuteW` returns an `HINSTANCE` > 32 on success.
         Ok((res.0 as isize) > 32)
     }
 
+    /// Locates `<exe_dir>\installer\PawnIO_setup.exe` when running from an installed or portable bundle.
     pub fn find_bundled_pawnio_installer() -> Option<PathBuf> {
         let exe = std::env::current_exe().ok()?;
         let dir = exe.parent()?;
         let candidate = dir.join("installer").join("PawnIO_setup.exe");
-        candidate.is_file().then_some(candidate)
+        if candidate.is_file() {
+            Some(candidate)
+        } else {
+            None
+        }
     }
 
+    /// Launches the bundled `PawnIO_setup.exe` if present, or opens `https://pawnio.eu/`.
     pub fn launch_pawnio_setup_or_website() -> Result<()> {
-        let target = find_bundled_pawnio_installer()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "https://pawnio.eu/".to_owned());
+        let target = match find_bundled_pawnio_installer() {
+            Some(path) => path.to_string_lossy().into_owned(),
+            None => "https://pawnio.eu/".to_owned(),
+        };
         let verb = to_wide_null("open");
         let file = to_wide_null(&target);
+
         // SAFETY: `verb` and `file` are NUL-terminated UTF-16 strings.
         let res = unsafe {
             ShellExecuteW(

@@ -87,7 +87,9 @@ impl LinuxSensors {
             .clamp(0.0, 100.0) as u8
     }
 
+    /// Computes package wattage from hwmon power inputs or RAPL energy-counter deltas.
     fn read_power_w(&mut self) -> u16 {
+        // Prefer direct hwmon power sensors (µW) when available.
         if let Some(path) = self.power_input.as_deref()
             && let Ok(microwatts) = read_u64_file(path)
         {
@@ -96,6 +98,7 @@ impl LinuxSensors {
                 .clamp(0.0, 999.0) as u16;
         }
 
+        // Fall back to `intel-rapl:0` cumulative energy (µJ) divided by elapsed time.
         let Some(rapl_path) = self.rapl_energy_input.as_deref() else {
             return 0;
         };
@@ -110,10 +113,12 @@ impl LinuxSensors {
                 let delta_uj = if now_uj >= prev_uj {
                     now_uj - prev_uj
                 } else if self.rapl_max_energy_uj > prev_uj {
+                    // Counter wrapped past `max_energy_range_uj`.
                     (self.rapl_max_energy_uj - prev_uj) + now_uj
                 } else {
                     0
                 };
+
                 if elapsed > 0.001 {
                     ((delta_uj as f64) / (elapsed * 1_000_000.0))
                         .round()
@@ -146,11 +151,13 @@ impl SensorProvider for LinuxSensors {
     }
 }
 
+/// Scans `/sys/class/hwmon` for the highest-priority CPU temperature and power sysfs files.
 fn discover_hwmon_paths() -> (Option<PathBuf>, Option<PathBuf>) {
     let Ok(entries) = fs::read_dir("/sys/class/hwmon") else {
         return (None, None);
     };
 
+    // Track `(priority_index, path)` where a smaller index in `PREFERRED_TEMP_DRIVERS` wins.
     let mut best_temp: Option<(usize, PathBuf)> = None;
     let mut best_power: Option<(usize, PathBuf)> = None;
 
@@ -180,8 +187,8 @@ fn discover_hwmon_paths() -> (Option<PathBuf>, Option<PathBuf>) {
     (best_temp.map(|(_, p)| p), best_power.map(|(_, p)| p))
 }
 
+/// Selects the best temperature input inside an hwmon directory, preferring Tctl/Tdie/Package.
 fn pick_hwmon_temp_file(hwmon_dir: &Path) -> Option<PathBuf> {
-    // Prefer labeled Tctl/Tdie/Package sensors when multiple tempN_input files exist.
     for idx in 1..=8 {
         let input = hwmon_dir.join(format!("temp{idx}_input"));
         if !input.exists() {
@@ -197,9 +204,14 @@ fn pick_hwmon_temp_file(hwmon_dir: &Path) -> Option<PathBuf> {
     }
 
     let fallback = hwmon_dir.join("temp1_input");
-    fallback.exists().then_some(fallback)
+    if fallback.exists() {
+        Some(fallback)
+    } else {
+        None
+    }
 }
 
+/// Selects `power1_input` or `power1_average` from an hwmon directory, if present.
 fn pick_hwmon_power_file(hwmon_dir: &Path) -> Option<PathBuf> {
     for candidate in ["power1_input", "power1_average"] {
         let path = hwmon_dir.join(candidate);
@@ -210,6 +222,7 @@ fn pick_hwmon_power_file(hwmon_dir: &Path) -> Option<PathBuf> {
     None
 }
 
+/// Discovers the Linux powercap RAPL package energy counter and its wraparound ceiling.
 fn discover_rapl_path() -> (Option<PathBuf>, u64) {
     let energy = PathBuf::from("/sys/class/powercap/intel-rapl:0/energy_uj");
     if !energy.exists() {
@@ -222,6 +235,7 @@ fn discover_rapl_path() -> (Option<PathBuf>, u64) {
     (Some(energy), max_uj)
 }
 
+/// Reads aggregate `(idle_ticks, total_ticks)` from the first `cpu` line of `/proc/stat`.
 fn read_proc_stat_totals() -> Result<(u64, u64)> {
     let content = fs::read_to_string("/proc/stat").context("failed to read /proc/stat")?;
     let first_line = content
@@ -236,12 +250,15 @@ fn read_proc_stat_totals() -> Result<(u64, u64)> {
         anyhow::bail!("unexpected /proc/stat cpu line format");
     }
 
+    // `/proc/stat` columns: user(0), nice(1), system(2), idle(3), iowait(4), ...
     let idle = fields[3].saturating_add(fields.get(4).copied().unwrap_or(0));
     let total: u64 = fields.iter().copied().sum();
     Ok((idle, total))
 }
 
+/// Computes average CPU clock speed (MHz) from `cpufreq` sysfs, falling back to `/proc/cpuinfo`.
 fn read_cpu_freq_mhz() -> u16 {
+    // Prefer per-core `cpufreq/scaling_cur_freq` (kHz) when exposed by the kernel.
     if let Ok(entries) = fs::read_dir("/sys/devices/system/cpu") {
         let mut sum_khz: u64 = 0;
         let mut count: u64 = 0;
@@ -255,6 +272,7 @@ fn read_cpu_freq_mhz() -> u16 {
             if cpu_idx.is_empty() || !cpu_idx.bytes().all(|b| b.is_ascii_digit()) {
                 continue;
             }
+
             let freq_path = entry.path().join("cpufreq/scaling_cur_freq");
             if let Ok(khz) = read_u64_file(&freq_path) {
                 sum_khz = sum_khz.saturating_add(khz);
@@ -267,6 +285,7 @@ fn read_cpu_freq_mhz() -> u16 {
         }
     }
 
+    // Fall back to averaging `cpu MHz` lines from `/proc/cpuinfo` (for example in VMs).
     if let Ok(cpuinfo) = fs::read_to_string("/proc/cpuinfo") {
         let mut sum_mhz = 0.0f64;
         let mut count = 0u64;
@@ -279,6 +298,7 @@ fn read_cpu_freq_mhz() -> u16 {
                 count += 1;
             }
         }
+
         if count > 0 {
             return (sum_mhz / count as f64).round().clamp(0.0, u16::MAX as f64) as u16;
         }
@@ -287,6 +307,7 @@ fn read_cpu_freq_mhz() -> u16 {
     0
 }
 
+/// Reads and parses a single unsigned integer from a sysfs/procfs file.
 fn read_u64_file(path: &Path) -> Result<u64> {
     let raw = fs::read_to_string(path)?;
     Ok(raw.trim().parse::<u64>()?)

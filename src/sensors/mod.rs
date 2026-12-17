@@ -28,12 +28,18 @@ pub struct Telemetry {
 /// Structured status of the active [`SensorProvider`] for UI and diagnostics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SensorStatus {
+    /// Generic active backend (for example, Linux sysfs/procfs).
     #[default]
     Active,
+    /// Windows PawnIO active with `AMDFamily17.bin`.
     PawnIoAmd,
+    /// Windows PawnIO active with `IntelMSR.bin`.
     PawnIoIntel,
+    /// PawnIO driver is present, but opening it returned `ERROR_ACCESS_DENIED`.
     ElevationRequired,
+    /// PawnIO driver is openable, but the signed `.bin` module was not found.
     ModuleMissing,
+    /// PawnIO driver is not installed or could not be initialized.
     DriverUnavailable,
 }
 
@@ -42,7 +48,10 @@ pub enum SensorStatus {
 /// Go note: Rust traits work like Go interfaces, except types explicitly declare
 /// `impl SensorProvider for MyType` rather than satisfying interfaces structurally.
 pub trait SensorProvider {
+    /// Polls current CPU temperature, usage, power, and clock speed.
     fn read(&mut self) -> Result<Telemetry>;
+
+    /// Human-readable identifier for the active sensor backend.
     fn backend_name(&self) -> &'static str;
 
     /// Structured sensor backend status (for tray status and actions).

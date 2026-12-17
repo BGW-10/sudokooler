@@ -76,6 +76,7 @@ pub fn compute_checksum(frame: &[u8]) -> u8 {
 pub fn encode_packet(telemetry: &Telemetry, power_bar_max_w: u16, unit: TempUnit) -> [u8; 64] {
     let mut pkt = [0u8; 64];
 
+    // Header + payload length (13 bytes) + telemetry command (active).
     pkt[0] = SPEC.report_id;
     pkt[1] = 0x68;
     pkt[2] = 0x01;
@@ -84,13 +85,14 @@ pub fn encode_packet(telemetry: &Telemetry, power_bar_max_w: u16, unit: TempUnit
     pkt[5] = 0x01;
     pkt[6] = 0x02;
 
+    // Package power (W) and 0..100% power bar segment.
     let power_w = telemetry.cpu_power_w.min(999);
     pkt[7..9].copy_from_slice(&power_w.to_be_bytes());
-
     let max_w = u32::from(power_bar_max_w.max(1));
     let power_bar_pct = ((u32::from(power_w) * 100) / max_w).min(100) as u8;
     pkt[9] = power_bar_pct;
 
+    // Temperature unit flag and IEEE-754 big-endian temperature float.
     let temp_c = if telemetry.cpu_temp_c.is_finite() {
         telemetry.cpu_temp_c
     } else {
@@ -104,9 +106,11 @@ pub fn encode_packet(telemetry: &Telemetry, power_bar_max_w: u16, unit: TempUnit
     pkt[10] = unit_flag;
     pkt[11..15].copy_from_slice(&temp_val.to_be_bytes());
 
+    // CPU utilization (%) and effective clock speed (MHz).
     pkt[15] = telemetry.cpu_usage_pct.min(100);
     pkt[16..18].copy_from_slice(&telemetry.cpu_freq_mhz.to_be_bytes());
 
+    // 8-bit frame checksum (excluding Report ID) and terminator byte.
     pkt[18] = compute_checksum(&pkt);
     pkt[19] = 0x16;
 

@@ -13,15 +13,25 @@ use crate::sensors::Telemetry;
 /// Metadata about a discovered Sudokoo (`0x381C`) HID interface for diagnostics and `--list-devices`.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct DetectedDevice {
+    /// USB Vendor ID (`0x381C`).
     pub vid: u16,
+    /// USB Product ID.
     pub pid: u16,
+    /// HID usage page (vendor-defined pages are `0x00FF` or `>= 0xFF00`).
     pub usage_page: u16,
+    /// HID usage ID within the usage page.
     pub usage: u16,
+    /// USB interface number (`-1` if not applicable on the platform).
     pub interface_number: i32,
+    /// USB manufacturer string.
     pub manufacturer: String,
+    /// USB product string.
     pub product: String,
+    /// OS-specific HID device path.
     pub path: String,
+    /// Matched built-in cooler name, if known.
     pub matched_profile: Option<String>,
+    /// Whether this PID is enabled for active USB writes.
     pub enabled: bool,
 }
 
@@ -55,19 +65,14 @@ impl CoolerDevice {
             })
             .collect();
 
-        candidates.sort_by_key(|(dev, _)| {
-            if dev.usage_page() == 0x00FF || dev.usage_page() >= 0xFF00 {
-                0
-            } else {
-                1
-            }
-        });
+        candidates.sort_by_key(|(dev, _)| !is_vendor_usage_page(dev.usage_page()));
 
         let Some((info, driver)) = candidates.into_iter().next() else {
             return Ok(None);
         };
 
         let spec = driver.spec();
+
         // Re-assert safety invariant before opening any HID path.
         if info.vendor_id() != SUDOKOO_VID || !spec.enabled {
             return Err(anyhow!(
@@ -137,6 +142,7 @@ impl CoolerDevice {
         }
     }
 
+    /// Writes a single padded HID Output report, failing if zero bytes were accepted.
     fn write_report(&self, report: &[u8]) -> Result<()> {
         let written = self
             .device
@@ -177,6 +183,12 @@ pub fn list_sudokoo_devices(registry: &DeviceRegistry) -> Result<Vec<DetectedDev
     Ok(devices)
 }
 
+/// Returns `true` for vendor-defined HID usage pages (`0x00FF` or `0xFF00..=0xFFFF`).
+fn is_vendor_usage_page(usage_page: u16) -> bool {
+    usage_page == 0x00FF || usage_page >= 0xFF00
+}
+
+/// Checks optional `usage_page` and `interface_number` filters configured on `spec`.
 fn matches_interface_filters(info: &DeviceInfo, spec: &DeviceSpec) -> bool {
     if let Some(expected_page) = spec.usage_page
         && info.usage_page() != expected_page

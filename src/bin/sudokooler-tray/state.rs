@@ -7,13 +7,21 @@ use sudokooler::sensors::{SensorStatus, Telemetry};
 /// Snapshot of live daemon/cooler status displayed in the tray tooltip and menu.
 #[derive(Debug, Clone, Default)]
 pub struct TrayState {
+    /// Human-readable sensor backend identifier.
     pub backend: Option<&'static str>,
+    /// Structured sensor availability status used for menu actions and sensor labels.
     pub sensor_status: Option<SensorStatus>,
+    /// Connected cooler product name.
     pub device_name: Option<String>,
+    /// Most recent telemetry sample received while connected.
     pub latest_telemetry: Option<Telemetry>,
+    /// Active temperature display unit (`°C` or `°F`).
     pub temp_unit: TempUnit,
+    /// Whether the cooler HID device is currently open and receiving frames.
     pub connected: bool,
+    /// Whether display streaming is paused by the user.
     pub paused: bool,
+    /// Most recent open, sensor, or USB write error message.
     pub last_error: Option<String>,
 }
 
@@ -73,6 +81,7 @@ pub fn apply_event(state: &mut TrayState, event: RuntimeEvent) {
     }
 }
 
+/// Converts `temp_c` into `unit` and returns `(converted_value, unit_suffix)`.
 fn display_temp(temp_c: f32, unit: TempUnit) -> (f32, &'static str) {
     let suffix = match unit {
         TempUnit::C => "°C",
@@ -97,6 +106,7 @@ pub fn format_tooltip(state: &TrayState) -> String {
         "sudokooler — Waiting for cooler...".to_owned()
     };
 
+    // `NOTIFYICONDATAW.szTip` is `[u16; 128]`, leaving room for at most 127 chars + NUL.
     raw.chars().take(127).collect()
 }
 

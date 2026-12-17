@@ -107,41 +107,59 @@ impl Default for RuntimeConfig {
 /// Lifecycle and telemetry events emitted by [`run_loop`] and [`run_loop_with`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum RuntimeEvent {
+    /// Emitted once after the platform sensor provider initializes.
     Started {
         backend: &'static str,
         status: SensorStatus,
         status_note: Option<String>,
     },
+    /// Emitted when an allowlisted cooler HID device is opened and initialized.
     Connected {
         device_name: String,
         vid: u16,
         pid: u16,
         protocol: &'static str,
     },
+    /// Emitted once per disconnect/startup wait when no matching cooler is attached.
     WaitingForDevice,
+    /// Opening or initializing a matched cooler failed (will retry after backoff).
     OpenError(String),
+    /// Emitted after each telemetry packet is written to the cooler.
     Telemetry {
         device_name: String,
         telemetry: Telemetry,
         temp_unit: TempUnit,
     },
+    /// Display streaming was paused (display-off sent and USB handle released).
     Paused,
+    /// Display streaming resumed from paused state.
     Resumed,
+    /// Sensor read failed for one tick (loop continues).
     SensorError(String),
+    /// USB write failed (stale device handle dropped; reconnect will follow).
     WriteError(String),
+    /// Emitted just before sending the final display-off packet on exit.
     ShuttingDown,
 }
 
 /// Abstraction over a connected cooler display so [`run_loop_with`] can be unit-tested
 /// without physical USB HID hardware.
 pub trait DisplayTransport {
+    /// Human-readable cooler model name.
     fn device_name(&self) -> &str;
+    /// USB Vendor ID.
     fn vid(&self) -> u16;
+    /// USB Product ID.
     fn pid(&self) -> u16;
+    /// Wire protocol identifier (e.g., `"sk700v"`).
     fn protocol_name(&self) -> &'static str;
+    /// Currently active display temperature unit (`°C` or `°F`).
     fn temp_unit(&self) -> TempUnit;
+    /// Overrides the display temperature unit for subsequent frames.
     fn set_temp_unit(&mut self, unit: TempUnit);
+    /// Encodes and transmits a telemetry sample.
     fn send_telemetry(&self, telemetry: &Telemetry) -> Result<()>;
+    /// Best-effort display turn-off before closing the transport.
     fn send_shutdown(&self);
 }
 
@@ -219,12 +237,15 @@ where
         status_note: sensors.status_note().map(str::to_owned),
     });
 
+    // Pair each open device with its built-in default unit so clearing a live
+    // `temp_unit_override` restores the device's original unit.
     let mut active_device: Option<(D, TempUnit)> = None;
     let mut waiting_logged = false;
     let mut was_paused = false;
     let mut iterations = 0usize;
 
     while control.is_running() {
+        // 1. Handle pause/resume transitions (turns display off and releases USB handle).
         if control.is_paused() {
             if !was_paused {
                 if let Some((dev, _)) = active_device.take() {
@@ -243,6 +264,7 @@ where
             was_paused = false;
         }
 
+        // 2. Connect (or reconnect) to the first matching allowlisted cooler.
         if active_device.is_none() {
             match open_device() {
                 Ok(Some(dev)) => {
@@ -272,6 +294,7 @@ where
             }
         }
 
+        // 3. Poll CPU telemetry from the active platform provider.
         let telemetry = match sensors.read() {
             Ok(t) => t,
             Err(err) => {
@@ -281,6 +304,7 @@ where
             }
         };
 
+        // 4. Apply any live °C/°F override and transmit the report(s) over USB HID.
         if let Some((dev, default_unit)) = active_device.as_mut() {
             let effective_unit = control.temp_unit_override().unwrap_or(*default_unit);
             if dev.temp_unit() != effective_unit {
@@ -301,6 +325,7 @@ where
             });
         }
 
+        // 5. Enforce `--count` if configured and wait for the next polling tick.
         iterations += 1;
         if config.max_count > 0 && iterations >= config.max_count {
             break;
@@ -539,7 +564,7 @@ mod tests {
             || {
                 attempt += 1;
                 state.borrow_mut().opens += 1;
-                let fail_after = (attempt == 1).then_some(0);
+                let fail_after = if attempt == 1 { Some(0) } else { None };
                 Ok(Some(MockDevice::new(&state, fail_after)))
             },
             &fast_config(1),

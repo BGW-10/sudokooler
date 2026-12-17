@@ -50,6 +50,7 @@ const CMD_RESTART_ADMIN: usize = 1005;
 const CMD_INSTALL_PAWNIO: usize = 1006;
 const CMD_QUIT: usize = 1007;
 
+/// Thread-local Win32 UI state owned by the tray message-loop thread.
 struct TrayApp {
     hwnd: HWND,
     hicon: Option<HICON>,
@@ -66,6 +67,7 @@ thread_local! {
     static APP: RefCell<Option<TrayApp>> = const { RefCell::new(None) };
 }
 
+/// Copies `text` into the fixed 128-`u16` Win32 `szTip` buffer, preserving the trailing NUL.
 fn copy_wide_tip(dst: &mut [u16; 128], text: &str) {
     dst.fill(0);
     for (slot, unit) in dst.iter_mut().take(127).zip(text.encode_utf16()) {
@@ -73,6 +75,7 @@ fn copy_wide_tip(dst: &mut [u16; 128], text: &str) {
     }
 }
 
+/// Builds a `NOTIFYICONDATAW` payload for `(hwnd, uID = 1)` with icon, callback, and tooltip.
 fn make_nid(hwnd: HWND, hicon: Option<HICON>, tip: &str) -> NOTIFYICONDATAW {
     let mut nid = NOTIFYICONDATAW {
         cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
@@ -87,12 +90,17 @@ fn make_nid(hwnd: HWND, hicon: Option<HICON>, tip: &str) -> NOTIFYICONDATAW {
     nid
 }
 
+/// Reads the current formatted tooltip from `app.state`, falling back if the mutex is poisoned.
+fn current_tooltip(app: &TrayApp) -> String {
+    match app.state.lock() {
+        Ok(state) => format_tooltip(&state),
+        Err(_) => "sudokooler".to_owned(),
+    }
+}
+
+/// Registers the notification-area icon (`NIM_ADD`) with the Windows shell.
 fn add_tray_icon(app: &TrayApp) {
-    let tip = app
-        .state
-        .lock()
-        .map(|s| format_tooltip(&s))
-        .unwrap_or_else(|_| "sudokooler".to_owned());
+    let tip = current_tooltip(app);
     let nid = make_nid(app.hwnd, app.hicon, &tip);
     // SAFETY: `nid` is initialized with valid `cbSize`, `hWnd`, and NUL-terminated `szTip`.
     unsafe {
@@ -100,12 +108,9 @@ fn add_tray_icon(app: &TrayApp) {
     }
 }
 
+/// Updates the existing notification-area icon tooltip (`NIM_MODIFY`).
 fn update_tray_tooltip(app: &TrayApp) {
-    let tip = app
-        .state
-        .lock()
-        .map(|s| format_tooltip(&s))
-        .unwrap_or_else(|_| "sudokooler".to_owned());
+    let tip = current_tooltip(app);
     let mut nid = NOTIFYICONDATAW {
         cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: app.hwnd,
@@ -120,6 +125,7 @@ fn update_tray_tooltip(app: &TrayApp) {
     }
 }
 
+/// Unregisters the notification-area icon (`NIM_DELETE`) on shutdown.
 fn remove_tray_icon(hwnd: HWND) {
     let nid = NOTIFYICONDATAW {
         cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
@@ -133,6 +139,7 @@ fn remove_tray_icon(hwnd: HWND) {
     }
 }
 
+/// Appends a Win32 popup menu item with `flags` and command `id`.
 fn append_item(menu: HMENU, flags: u32, id: usize, label: &str) {
     let wide = to_wide_null(label);
     // SAFETY: `menu` is a valid `HMENU` and `wide` is NUL-terminated UTF-16.
@@ -141,6 +148,7 @@ fn append_item(menu: HMENU, flags: u32, id: usize, label: &str) {
     }
 }
 
+/// Appends a checkable menu item whose checkmark reflects `checked`.
 fn append_checked_item(menu: HMENU, id: usize, label: &str, checked: bool) {
     let check_flag = if checked {
         MF_CHECKED.0
@@ -150,6 +158,7 @@ fn append_checked_item(menu: HMENU, id: usize, label: &str, checked: bool) {
     append_item(menu, MF_STRING.0 | check_flag, id, label);
 }
 
+/// Appends a horizontal separator line to `menu`.
 fn append_separator(menu: HMENU) {
     // SAFETY: separator item ignores `lpNewItem`.
     unsafe {
@@ -157,6 +166,7 @@ fn append_separator(menu: HMENU) {
     }
 }
 
+/// Builds and displays the Win32 popup context menu at the cursor position.
 fn show_context_menu(app: &TrayApp) {
     // SAFETY: `CreatePopupMenu` creates a fresh menu destroyed below.
     let Ok(menu) = (unsafe { CreatePopupMenu() }) else {
@@ -242,6 +252,7 @@ fn show_context_menu(app: &TrayApp) {
     }
 }
 
+/// Displays a modal Win32 warning dialog parented to `hwnd`.
 fn show_warning(hwnd: HWND, title: &str, body: &str) {
     let t = to_wide_null(title);
     let b = to_wide_null(body);
@@ -256,6 +267,10 @@ fn show_warning(hwnd: HWND, title: &str, body: &str) {
     }
 }
 
+/// Dispatches a `WM_COMMAND` menu selection.
+///
+/// UI actions that synchronously re-enter `wnd_proc` (`MessageBoxW`, `DestroyWindow`) are
+/// deferred until after `APP` is no longer mutably borrowed to avoid a `RefCell` panic.
 fn handle_command(cmd_id: usize) {
     let mut should_destroy = false;
     let mut restart_admin = false;
@@ -336,6 +351,7 @@ fn handle_command(cmd_id: usize) {
     }
 }
 
+/// Tears down the tray icon, stops and joins the worker thread, and destroys the icon handle.
 fn shutdown_app() {
     let taken = APP.with(|cell| cell.borrow_mut().take());
     if let Some(mut app) = taken {
@@ -353,12 +369,14 @@ fn shutdown_app() {
     }
 }
 
+/// Win32 window procedure handling tray icon clicks, tooltip updates, and session shutdown.
 unsafe extern "system" fn wnd_proc(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    // Re-add the tray icon if `explorer.exe` restarts and broadcasts `TaskbarCreated`.
     let taskbar_created = APP.with(|cell| {
         cell.borrow()
             .as_ref()
@@ -375,6 +393,7 @@ unsafe extern "system" fn wnd_proc(
 
     match msg {
         WM_TRAY_CALLBACK => {
+            // Low-order 16 bits hold the mouse/keyboard notification event code.
             let event_code = (lparam.0 as u32) & 0xFFFF;
             if event_code == WM_RBUTTONUP
                 || event_code == WM_CONTEXTMENU
@@ -401,6 +420,7 @@ unsafe extern "system" fn wnd_proc(
             handle_command(cmd_id);
             LRESULT(0)
         }
+        // Allow Windows logoff/shutdown and turn off the cooler display cleanly on exit.
         WM_QUERYENDSESSION => LRESULT(1),
         WM_ENDSESSION => {
             if wparam.0 != 0 {
@@ -419,14 +439,17 @@ unsafe extern "system" fn wnd_proc(
     }
 }
 
+/// Acquires the single-instance named mutex, optionally waiting up to 5s when `--replace` is set.
 fn acquire_single_instance(replace: bool) -> Result<Option<OwnedHandle>> {
     let mutex_name = to_wide_null(r"Local\sudokooler_tray_single_instance");
     let max_attempts = if replace { 100 } else { 1 };
+
     for attempt in 0..max_attempts {
         // SAFETY: `mutex_name` is NUL-terminated UTF-16.
         let mutex = unsafe { CreateMutexW(None, false, PCWSTR(mutex_name.as_ptr())) }
             .context("failed to create single-instance mutex")?;
         let guard = OwnedHandle(mutex);
+
         // SAFETY: `GetLastError` reads the calling thread's error state set by `CreateMutexW`.
         if unsafe { GetLastError() } != ERROR_ALREADY_EXISTS {
             return Ok(Some(guard));
@@ -436,19 +459,23 @@ fn acquire_single_instance(replace: bool) -> Result<Option<OwnedHandle>> {
             std::thread::sleep(Duration::from_millis(50));
         }
     }
+
     Ok(None)
 }
 
+/// Runs the Win32 system tray icon, background [`run_loop`] worker, and message loop.
 pub fn run_tray(
     registry: DeviceRegistry,
     interval: Duration,
     initial_settings: TraySettings,
     replace: bool,
 ) -> Result<()> {
+    // 1. Ensure only one tray instance runs at a time (waiting briefly if `--replace` was passed).
     let Some(mutex_guard) = acquire_single_instance(replace)? else {
         return Ok(());
     };
 
+    // 2. Register and create a hidden message window for tray callbacks and session events.
     let class_name = to_wide_null("SudokoolerTrayWindow");
     let title = to_wide_null("sudokooler");
     // SAFETY: `GetModuleHandleW(None)` retrieves the current process HMODULE.
@@ -486,12 +513,13 @@ pub fn run_tray(
     }
     .context("CreateWindowExW failed")?;
 
+    // 3. Register shell taskbar-restart recovery and load the embedded tray icon.
     let taskbar_msg_name = to_wide_null("TaskbarCreated");
     // SAFETY: `taskbar_msg_name` is NUL-terminated UTF-16.
     let taskbar_created_msg = unsafe { RegisterWindowMessageW(PCWSTR(taskbar_msg_name.as_ptr())) };
-
     let hicon = icon::load_tray_icon();
 
+    // 4. Initialize shared runtime controls and tray state from persisted settings.
     let control = RuntimeControl::new();
     if let Some(unit) = initial_settings.temp_unit {
         control.set_temp_unit_override(Some(unit));
@@ -503,6 +531,7 @@ pub fn run_tray(
     };
     let state = Arc::new(Mutex::new(initial_state));
 
+    // 5. Spawn the synchronous cooler polling loop; pass `hwnd` as `isize` since `HWND` is `!Send`.
     let worker_control = control.clone();
     let worker_state = Arc::clone(&state);
     let hwnd_raw = hwnd.0 as isize;
@@ -527,6 +556,7 @@ pub fn run_tray(
         })
         .context("failed to spawn sudokooler worker thread")?;
 
+    // 6. Install thread-local state, register the tray icon, and run the Win32 message loop.
     APP.with(|cell| {
         let app = TrayApp {
             hwnd,

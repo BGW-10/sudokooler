@@ -6,6 +6,7 @@ pub const APP_ICO_BYTES: &[u8] = include_bytes!("../../../assets/sudokooler.ico"
 /// Selects the raw DIB/PNG payload from an `.ico` byte slice matching `preferred_size`
 /// (falling back to the first valid entry).
 pub fn select_ico_entry(ico: &[u8], preferred_size: u8) -> Option<&[u8]> {
+    // ICO `ICONDIR` header is 6 bytes: reserved (2), type=1 (2), image count (2).
     if ico.len() < 6 {
         return None;
     }
@@ -15,6 +16,7 @@ pub fn select_ico_entry(ico: &[u8], preferred_size: u8) -> Option<&[u8]> {
         return None;
     }
 
+    // Each `ICONDIRENTRY` is 16 bytes starting at offset 6.
     let mut fallback: Option<&[u8]> = None;
     for idx in 0..count {
         let base = 6 + idx * 16;
@@ -33,6 +35,7 @@ pub fn select_ico_entry(ico: &[u8], preferred_size: u8) -> Option<&[u8]> {
         if end > ico.len() || size == 0 {
             continue;
         }
+
         let slice = &ico[offset..end];
         if width == preferred_size {
             return Some(slice);
@@ -53,6 +56,7 @@ pub fn load_tray_icon() -> Option<windows::Win32::UI::WindowsAndMessaging::HICON
     };
 
     if let Some(entry) = select_ico_entry(APP_ICO_BYTES, 32) {
+        // `0x0003_0000` is the required Win32 `dwVersion` constant for icon resources.
         // SAFETY: `entry` is a valid ICO DIB image payload embedded at compile time.
         if let Ok(icon) =
             unsafe { CreateIconFromResourceEx(entry, true, 0x0003_0000, 32, 32, LR_DEFAULTCOLOR) }

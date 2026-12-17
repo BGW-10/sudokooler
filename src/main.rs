@@ -44,6 +44,7 @@ struct Cli {
     json: bool,
 }
 
+/// Single NDJSON line emitted by `--dry-run --json`.
 #[derive(Serialize)]
 struct DryRunSample<'a> {
     backend: &'a str,
@@ -93,6 +94,7 @@ fn cmd_list_devices(registry: &DeviceRegistry, json: bool) -> Result<()> {
         "Detected {} Sudokoo HID interface(s) (VID 0x{SUDOKOO_VID:04X}):",
         devices.len()
     );
+
     for (idx, dev) in devices.iter().enumerate() {
         let driver_status = match (&dev.matched_profile, dev.enabled) {
             (Some(name), true) => format!("matched: {name} [enabled]"),
@@ -132,6 +134,7 @@ fn cmd_dry_run(
         .context("no enabled device drivers found in registry")?;
     let spec = driver.spec();
     let mut sensors = default_provider()?;
+
     if !json {
         println!(
             "[dry-run] sensor backend: {} | target device: {} ({:04X}:{:04X}, protocol: {})",

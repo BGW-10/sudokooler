@@ -125,44 +125,8 @@ impl SensorProvider for WindowsSensors {
 
         let (cpu_temp_c, cpu_power_w) = match &mut self.pawnio {
             PawnIoBackend::Active { handle, cpu, rapl } => {
-                let temp_c = match *cpu {
-                    PawnIoCpu::Amd => {
-                        let _guard = PciMutexGuard::acquire_best_effort();
-                        execute(handle, "ioctl_read_smn", &[AMD_SMN_CUR_TEMP], 1)
-                            .ok()
-                            .and_then(|out| out.first().copied())
-                            .map(decode_amd_tctl_c)
-                            .unwrap_or(0.0)
-                    }
-                    PawnIoCpu::Intel { tj_max_c } => read_msr(handle, INTEL_MSR_PKG_THERM_STATUS)
-                        .map(|raw| decode_intel_pkg_temp_c(raw, tj_max_c))
-                        .or_else(|| {
-                            read_msr(handle, INTEL_MSR_THERM_STATUS)
-                                .and_then(|raw| decode_intel_core_temp_c(raw, tj_max_c))
-                        })
-                        .unwrap_or(0.0),
-                };
-
-                let power_w = rapl
-                    .as_mut()
-                    .and_then(|state| {
-                        let now_raw = read_msr(handle, state.energy_msr)?;
-                        let now_at = Instant::now();
-                        let elapsed = now_at.duration_since(state.prev_at).as_secs_f64();
-                        let watts = decode_rapl_watts(
-                            state.prev_energy_raw,
-                            now_raw,
-                            state.energy_unit_j,
-                            elapsed,
-                        );
-                        if elapsed >= 0.05 {
-                            state.prev_energy_raw = now_raw;
-                            state.prev_at = now_at;
-                        }
-                        watts
-                    })
-                    .unwrap_or(0);
-
+                let temp_c = read_cpu_temp_c(handle, cpu);
+                let power_w = read_rapl_power_w(handle, rapl);
                 (temp_c, power_w)
             }
             PawnIoBackend::Inactive { reason, warned, .. } => {
@@ -252,6 +216,7 @@ impl Drop for PdhQuery {
     }
 }
 
+/// Win32 PDH query and counter handles for CPU usage and effective clock speed.
 struct PdhCpuCounters {
     query: PdhQuery,
     usage_counter: PDH_HCOUNTER,
@@ -260,6 +225,7 @@ struct PdhCpuCounters {
 }
 
 impl PdhCpuCounters {
+    /// Opens a live PDH query, registers CPU counters, and collects an initial baseline sample.
     fn new() -> Result<Self> {
         let mut query_handle = PDH_HQUERY::default();
         // SAFETY: `query_handle` is a valid mutable out-pointer; passing NULL selects live data.
@@ -271,6 +237,8 @@ impl PdhCpuCounters {
             handle: query_handle,
         };
 
+        // Prefer `% Processor Utility` (matches Task Manager on modern Windows) and fall back
+        // to legacy `% Processor Time` on older systems.
         let usage_counter = add_english_counter(
             query.handle,
             "\\Processor Information(_Total)\\% Processor Utility",
@@ -282,7 +250,6 @@ impl PdhCpuCounters {
             "\\Processor Information(_Total)\\Processor Frequency",
         )
         .ok();
-
         let perf_pct_counter = add_english_counter(
             query.handle,
             "\\Processor Information(_Total)\\% Processor Performance",
@@ -308,6 +275,7 @@ impl PdhCpuCounters {
         })
     }
 
+    /// Collects the latest PDH sample and returns `(cpu_usage_pct, effective_freq_mhz)`.
     fn sample(&self) -> Result<(u8, u16)> {
         // SAFETY: `self.query.handle` remains valid for the lifetime of `self.query`.
         let status = unsafe { PdhCollectQueryData(self.query.handle) };
@@ -322,6 +290,8 @@ impl PdhCpuCounters {
             .round()
             .clamp(0.0, 100.0) as u8;
 
+        // `Processor Frequency` is the nominal base clock; multiplying by `% Processor Performance`
+        // (which exceeds 100% during Turbo/Precision Boost) yields effective clock speed.
         let cpu_freq_mhz = match (self.base_freq_counter, self.perf_pct_counter) {
             (Some(base_c), Some(perf_c)) => {
                 let base = read_pdh_double(base_c).unwrap_or(0.0);
@@ -341,13 +311,16 @@ impl PdhCpuCounters {
     }
 }
 
+/// Encodes `s` as a NUL-terminated UTF-16 buffer for Win32 `*W` APIs.
 fn to_wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+/// Adds an English-locale PDH counter path so lookups work regardless of Windows UI language.
 fn add_english_counter(query: PDH_HQUERY, path: &str) -> Result<PDH_HCOUNTER> {
     let wide = to_wide_null(path);
     let mut counter = PDH_HCOUNTER::default();
+
     // SAFETY: `wide` stays alive for the duration of `PdhAddEnglishCounterW` and is NUL-terminated.
     let status = unsafe { PdhAddEnglishCounterW(query, PCWSTR(wide.as_ptr()), 0, &mut counter) };
     if status != ERROR_SUCCESS.0 {
@@ -355,26 +328,32 @@ fn add_english_counter(query: PDH_HQUERY, path: &str) -> Result<PDH_HCOUNTER> {
             "PdhAddEnglishCounterW('{path}') failed with status 0x{status:08X}"
         ));
     }
+
     Ok(counter)
 }
 
+/// Reads a formatted `f64` PDH counter value, returning `None` if unavailable or non-finite.
 fn read_pdh_double(counter: PDH_HCOUNTER) -> Option<f64> {
     let mut value = PDH_FMT_COUNTERVALUE::default();
+
     // SAFETY: `counter` belongs to `self.query`, and `PDH_FMT_DOUBLE` populates `Anonymous.doubleValue`.
     let status = unsafe { PdhGetFormattedCounterValue(counter, PDH_FMT_DOUBLE, None, &mut value) };
     if status != ERROR_SUCCESS.0 {
         return None;
     }
+
     // SAFETY: `status == ERROR_SUCCESS` with `PDH_FMT_DOUBLE` guarantees `doubleValue` is active.
     let v = unsafe { value.Anonymous.doubleValue };
-    v.is_finite().then_some(v)
+    if v.is_finite() { Some(v) } else { None }
 }
 
 // ------------------------------------------------------------------- PawnIO --
 
+/// Opens the PawnIO device, loads the signed CPU module, and initializes RAPL baselines.
 fn init_pawnio()
 -> std::result::Result<(OwnedHandle, PawnIoCpu, Option<RaplState>), (SensorStatus, String)> {
     let handle = open_pawnio_device()?;
+
     let (module_filename, cpu_kind, pwr_unit_msr, energy_msr) = match detect_cpu_vendor() {
         CpuVendor::Amd => (
             AMD_MODULE_FILENAME,
@@ -402,12 +381,14 @@ fn init_pawnio()
             format!("signed PawnIO module ({module_filename}) not found in standard paths"),
         )
     })?;
+
     let blob = fs::read(&module_path).map_err(|e| {
         (
             SensorStatus::DriverUnavailable,
             format!("failed to read '{}': {e}", module_path.display()),
         )
     })?;
+
     load_binary(&handle, &blob).map_err(|e| {
         (
             SensorStatus::DriverUnavailable,
@@ -430,8 +411,10 @@ fn init_pawnio()
     Ok((handle, cpu, rapl))
 }
 
+/// Opens `\\?\GLOBALROOT\Device\PawnIO` and maps Win32 errors to [`SensorStatus`].
 fn open_pawnio_device() -> std::result::Result<OwnedHandle, (SensorStatus, String)> {
     let wide = to_wide_null(PAWNIO_DEVICE_PATH);
+
     // SAFETY: `wide` is a NUL-terminated UTF-16 path that lives across `CreateFileW`.
     let handle = unsafe {
         CreateFileW(
@@ -462,6 +445,7 @@ fn open_pawnio_device() -> std::result::Result<OwnedHandle, (SensorStatus, Strin
     }
 }
 
+/// Queries CPUID leaf 0 to identify whether the host CPU is AMD or Intel.
 fn detect_cpu_vendor() -> CpuVendor {
     #[cfg(target_arch = "x86_64")]
     {
@@ -474,11 +458,13 @@ fn detect_cpu_vendor() -> CpuVendor {
     }
 }
 
+/// Converts the 12-byte CPUID vendor string (`EBX || EDX || ECX`) into [`CpuVendor`].
 fn parse_cpu_vendor(ebx: u32, edx: u32, ecx: u32) -> CpuVendor {
     let mut vendor = [0u8; 12];
     vendor[0..4].copy_from_slice(&ebx.to_le_bytes());
     vendor[4..8].copy_from_slice(&edx.to_le_bytes());
     vendor[8..12].copy_from_slice(&ecx.to_le_bytes());
+
     match &vendor {
         b"AuthenticAMD" => CpuVendor::Amd,
         b"GenuineIntel" => CpuVendor::Intel,
@@ -486,6 +472,7 @@ fn parse_cpu_vendor(ebx: u32, edx: u32, ecx: u32) -> CpuVendor {
     }
 }
 
+/// Searches env override, `<exe_dir>\pawnio\`, install dir, and PawnIO's module dir for `filename`.
 fn find_module(filename: &str) -> Option<PathBuf> {
     if let Ok(env_val) = std::env::var("SUDOKOOLER_PAWNIO_MODULE") {
         let p = PathBuf::from(env_val);
@@ -513,12 +500,18 @@ fn find_module(filename: &str) -> Option<PathBuf> {
     }
 
     let system_default = Path::new(r"C:\Program Files\PawnIO\modules").join(filename);
-    system_default.is_file().then_some(system_default)
+    if system_default.is_file() {
+        return Some(system_default);
+    }
+
+    None
 }
 
+/// Uploads a signed PawnIO `.bin` module into the open driver handle via `IOCTL_PIO_LOAD_BINARY`.
 fn load_binary(handle: &OwnedHandle, blob: &[u8]) -> Result<()> {
     let len = u32::try_from(blob.len()).context("PawnIO module exceeds 4 GiB")?;
     let mut bytes_returned: u32 = 0;
+
     // SAFETY: `handle.0` is an open PawnIO handle; `blob` is readable for `len` bytes.
     unsafe {
         DeviceIoControl(
@@ -535,9 +528,11 @@ fn load_binary(handle: &OwnedHandle, blob: &[u8]) -> Result<()> {
     .context("IOCTL_PIO_LOAD_BINARY failed")
 }
 
+/// Invokes a named PawnIO module function with `args` and decodes up to `out_len` `u64` results.
 fn execute(handle: &OwnedHandle, fn_name: &str, args: &[u64], out_len: usize) -> Result<Vec<u64>> {
     let input = build_execute_input(fn_name, args);
     let in_len = u32::try_from(input.len()).context("PawnIO input too large")?;
+
     let mut raw_out = vec![0u8; out_len * std::mem::size_of::<u64>()];
     let out_bytes_len = u32::try_from(raw_out.len()).context("PawnIO output too large")?;
     let mut bytes_returned: u32 = 0;
@@ -565,6 +560,7 @@ fn execute(handle: &OwnedHandle, fn_name: &str, args: &[u64], out_len: usize) ->
     Ok(out)
 }
 
+/// Reads a single 64-bit MSR via PawnIO's `ioctl_read_msr` function.
 fn read_msr(handle: &OwnedHandle, msr: u64) -> Option<u64> {
     execute(handle, "ioctl_read_msr", &[msr], 1)
         .ok()?
@@ -572,11 +568,70 @@ fn read_msr(handle: &OwnedHandle, msr: u64) -> Option<u64> {
         .next()
 }
 
+/// Reads a single 32-bit AMD System Management Network (SMN) register via `ioctl_read_smn`.
+fn read_smn(handle: &OwnedHandle, addr: u64) -> Option<u64> {
+    execute(handle, "ioctl_read_smn", &[addr], 1)
+        .ok()?
+        .into_iter()
+        .next()
+}
+
+/// Polls current CPU temperature (°C) from PawnIO using the vendor-appropriate register path.
+fn read_cpu_temp_c(handle: &OwnedHandle, cpu: &PawnIoCpu) -> f32 {
+    match *cpu {
+        PawnIoCpu::Amd => {
+            let _guard = PciMutexGuard::acquire_best_effort();
+            if let Some(raw) = read_smn(handle, AMD_SMN_CUR_TEMP) {
+                return decode_amd_tctl_c(raw);
+            }
+            0.0
+        }
+        PawnIoCpu::Intel { tj_max_c } => {
+            if let Some(raw) = read_msr(handle, INTEL_MSR_PKG_THERM_STATUS) {
+                return decode_intel_pkg_temp_c(raw, tj_max_c);
+            }
+            if let Some(raw) = read_msr(handle, INTEL_MSR_THERM_STATUS)
+                && let Some(core_temp) = decode_intel_core_temp_c(raw, tj_max_c)
+            {
+                return core_temp;
+            }
+            0.0
+        }
+    }
+}
+
+/// Computes package wattage (W) from the delta of `MSR_PKG_ENERGY_STATUS` and advances the baseline.
+fn read_rapl_power_w(handle: &OwnedHandle, rapl: &mut Option<RaplState>) -> u16 {
+    let Some(state) = rapl.as_mut() else {
+        return 0;
+    };
+    let Some(now_raw) = read_msr(handle, state.energy_msr) else {
+        return 0;
+    };
+
+    let now_at = Instant::now();
+    let elapsed = now_at.duration_since(state.prev_at).as_secs_f64();
+    let watts = decode_rapl_watts(state.prev_energy_raw, now_raw, state.energy_unit_j, elapsed);
+
+    // Only advance the baseline once at least 50 ms has elapsed so rapid back-to-back calls
+    // do not amplify RAPL quantization noise.
+    if elapsed >= 0.05 {
+        state.prev_energy_raw = now_raw;
+        state.prev_at = now_at;
+    }
+
+    watts.unwrap_or(0)
+}
+
+/// Reads the RAPL energy unit exponent and captures an initial energy counter baseline.
 fn init_rapl(handle: &OwnedHandle, pwr_unit_msr: u64, energy_msr: u64) -> Option<RaplState> {
     let pwr_unit = read_msr(handle, pwr_unit_msr)?;
+
+    // Bits [12:8] encode `ESU`: each RAPL counter tick represents `0.5 ^ ESU` Joules.
     let energy_unit_exp = ((pwr_unit >> 8) & 0x1F) as i32;
     let energy_unit_j = 0.5_f64.powi(energy_unit_exp);
     let prev_energy_raw = read_msr(handle, energy_msr)?;
+
     Some(RaplState {
         energy_msr,
         energy_unit_j,
@@ -624,11 +679,13 @@ impl Drop for PciMutexGuard {
     }
 }
 
+/// Builds the `IOCTL_PIO_EXECUTE_FN` payload: 32-byte zero-padded ASCII name + LE `u64` args.
 fn build_execute_input(fn_name: &str, args: &[u64]) -> Vec<u8> {
     let mut buf = vec![0u8; FN_NAME_LENGTH + std::mem::size_of_val(args)];
     let name_bytes = fn_name.as_bytes();
     let copy_len = name_bytes.len().min(FN_NAME_LENGTH - 1);
     buf[..copy_len].copy_from_slice(&name_bytes[..copy_len]);
+
     for (idx, &arg) in args.iter().enumerate() {
         let offset = FN_NAME_LENGTH + idx * 8;
         buf[offset..offset + 8].copy_from_slice(&arg.to_le_bytes());
@@ -641,6 +698,8 @@ fn decode_amd_tctl_c(raw_smn: u64) -> f32 {
     let raw = raw_smn as u32;
     let cur_temp = (raw >> 21) & 0x7FF;
     let range_sel = (raw >> 19) & 0x1;
+
+    // Temperature is reported in 0.125 °C steps; bit 19 indicates a -49 °C extended range offset.
     let mut temp_c = (cur_temp as f32) * 0.125;
     if range_sel == 1 {
         temp_c -= 49.0;
@@ -651,7 +710,12 @@ fn decode_amd_tctl_c(raw_smn: u64) -> f32 {
 /// Decodes `MSR_IA32_TEMPERATURE_TARGET` (`0x1A2`, bits `[23:16]`) into `TjMax` °C.
 fn decode_intel_tj_max_c(raw_msr: u64) -> Option<f32> {
     let tj_max = (raw_msr >> 16) & 0xFF;
-    (50..=150).contains(&tj_max).then_some(tj_max as f32)
+    // Reject implausible/unset values outside 50..=150 °C so callers fall back to `100.0 °C`.
+    if (50..=150).contains(&tj_max) {
+        Some(tj_max as f32)
+    } else {
+        None
+    }
 }
 
 /// Decodes `MSR_IA32_PACKAGE_THERM_STATUS` (`0x1B1`, bits `[22:16]`) into °C.
@@ -663,7 +727,11 @@ fn decode_intel_pkg_temp_c(raw_msr: u64, tj_max_c: f32) -> f32 {
 /// Decodes `MSR_IA32_THERM_STATUS` (`0x19C`, bit 31 valid, bits `[22:16]`) into °C.
 fn decode_intel_core_temp_c(raw_msr: u64, tj_max_c: f32) -> Option<f32> {
     let valid = (raw_msr & (1u64 << 31)) != 0;
-    valid.then(|| decode_intel_pkg_temp_c(raw_msr, tj_max_c))
+    if valid {
+        Some(decode_intel_pkg_temp_c(raw_msr, tj_max_c))
+    } else {
+        None
+    }
 }
 
 /// Computes package wattage from consecutive 32-bit `MSR_PKG_ENERGY_STATUS` samples.
@@ -673,14 +741,18 @@ fn decode_rapl_watts(
     energy_unit_j: f64,
     elapsed_secs: f64,
 ) -> Option<u16> {
+    // Guard against divide-by-near-zero spikes or invalid energy unit descriptors.
     if elapsed_secs < 0.05 || !energy_unit_j.is_finite() || energy_unit_j <= 0.0 {
         return None;
     }
+
     let delta_ticks = (now_raw as u32).wrapping_sub(prev_raw as u32);
     let watts = (f64::from(delta_ticks) * energy_unit_j) / elapsed_secs;
-    watts
-        .is_finite()
-        .then_some(watts.round().clamp(0.0, 999.0) as u16)
+    if watts.is_finite() {
+        Some(watts.round().clamp(0.0, 999.0) as u16)
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
