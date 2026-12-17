@@ -51,9 +51,9 @@ impl CoolerDevice {
     pub fn open_first(registry: &DeviceRegistry) -> Result<Option<Self>> {
         let api = HidApi::new().context("failed to initialize hidapi")?;
 
-        // Collect all matching enabled candidates, prioritizing vendor-defined usage pages
+        // Choose the first enabled match, prioritizing vendor-defined usage pages
         // (0x00FF / >= 0xFF00) if a composite USB device exposes multiple HID collections.
-        let mut candidates: Vec<(&DeviceInfo, &'static dyn DeviceDriver)> = api
+        let candidate = api
             .device_list()
             .filter(|dev| dev.vendor_id() == SUDOKOO_VID)
             .filter_map(|dev| {
@@ -63,11 +63,9 @@ impl CoolerDevice {
                 }
                 Some((dev, driver))
             })
-            .collect();
+            .min_by_key(|(dev, _)| !is_vendor_usage_page(dev.usage_page()));
 
-        candidates.sort_by_key(|(dev, _)| !is_vendor_usage_page(dev.usage_page()));
-
-        let Some((info, driver)) = candidates.into_iter().next() else {
+        let Some((info, driver)) = candidate else {
             return Ok(None);
         };
 

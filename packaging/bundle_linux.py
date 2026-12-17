@@ -11,13 +11,15 @@ import argparse
 import math
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
 
+from version import read_cargo_version
+
+MAINTAINER_SCRIPTS = ("postinst", "prerm", "postrm")
 TARBALL_ROOT = "sudokooler-linux-x86_64"
 
 
@@ -38,13 +40,6 @@ def parse_args() -> argparse.Namespace:
         help="Build and inspect dummy .tar.gz and .deb offline to validate packaging in CI",
     )
     return parser.parse_args()
-
-
-def read_cargo_version(repo_root: Path) -> str:
-    """Return the crate version from Cargo.toml, defaulting to 0.1.0."""
-    cargo_toml = (repo_root / "Cargo.toml").read_text(encoding="utf-8")
-    match = re.search(r'(?m)^version\s*=\s*"([^"]+)"', cargo_toml)
-    return match.group(1) if match else "0.1.0"
 
 
 def write_lf_text(path: Path, content: str, mode: int) -> None:
@@ -151,47 +146,9 @@ def build_deb_from_binary(
         )
         write_lf_text(debian_dir / "control", control, 0o644)
 
-        postinst = (
-            "#!/bin/sh\n"
-            "set -e\n\n"
-            "if command -v udevadm >/dev/null 2>&1; then\n"
-            "    udevadm control --reload-rules >/dev/null 2>&1 || true\n"
-            "    udevadm trigger --subsystem-match=hidraw >/dev/null 2>&1 || true\n"
-            "fi\n\n"
-            "if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then\n"
-            "    systemctl daemon-reload >/dev/null 2>&1 || true\n"
-            "    if [ \"$1\" = \"configure\" ] && [ -z \"$2\" ]; then\n"
-            "        systemctl enable --now sudokooler.service >/dev/null 2>&1 || true\n"
-            "    else\n"
-            "        systemctl try-restart sudokooler.service >/dev/null 2>&1 || true\n"
-            "    fi\n"
-            "fi\n"
-        )
-        write_lf_text(debian_dir / "postinst", postinst, 0o755)
-
-        prerm = (
-            "#!/bin/sh\n"
-            "set -e\n\n"
-            "if [ \"$1\" = \"remove\" ] && [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then\n"
-            "    systemctl stop sudokooler.service >/dev/null 2>&1 || true\n"
-            "    systemctl disable sudokooler.service >/dev/null 2>&1 || true\n"
-            "fi\n"
-        )
-        write_lf_text(debian_dir / "prerm", prerm, 0o755)
-
-        postrm = (
-            "#!/bin/sh\n"
-            "set -e\n\n"
-            "if [ \"$1\" = \"remove\" ] || [ \"$1\" = \"purge\" ]; then\n"
-            "    if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then\n"
-            "        systemctl daemon-reload >/dev/null 2>&1 || true\n"
-            "    fi\n"
-            "    if command -v udevadm >/dev/null 2>&1; then\n"
-            "        udevadm control --reload-rules >/dev/null 2>&1 || true\n"
-            "    fi\n"
-            "fi\n"
-        )
-        write_lf_text(debian_dir / "postrm", postrm, 0o755)
+        for name in MAINTAINER_SCRIPTS:
+            script = (repo_root / "packaging" / "debian" / name).read_text(encoding="utf-8")
+            write_lf_text(debian_dir / name, script, 0o755)
 
         subprocess.run(
             ["dpkg-deb", "--build", "--root-owner-group", str(root), str(deb_path)],
@@ -226,7 +183,27 @@ def validate_offline(repo_root: Path, arch: str) -> None:
 
         deb_path = build_deb_from_binary(repo_root, dummy_bin, out_dir, "0.0.0-ci", arch)
         subprocess.run(["dpkg-deb", "--info", str(deb_path)], check=True)
-        subprocess.run(["dpkg-deb", "--contents", str(deb_path)], check=True)
+        root = tmp_path / "extracted"
+        subprocess.run(["dpkg-deb", "--raw-extract", str(deb_path), str(root)], check=True)
+        expected_modes = {
+            "usr/bin/sudokooler": 0o755,
+            "lib/udev/rules.d/99-sudokooler.rules": 0o644,
+            "lib/systemd/system/sudokooler.service": 0o644,
+            "usr/share/doc/sudokooler/README.md": 0o644,
+            "usr/share/doc/sudokooler/copyright": 0o644,
+            "DEBIAN/control": 0o644,
+        }
+        for name in MAINTAINER_SCRIPTS:
+            expected_modes[f"DEBIAN/{name}"] = 0o755
+        for rel, mode in expected_modes.items():
+            path = root / rel
+            if not path.is_file() or path.stat().st_mode & 0o7777 != mode:
+                raise RuntimeError(f"Expected {rel} with mode {mode:04o}")
+        unit = (root / "lib/systemd/system/sudokooler.service").read_text(encoding="utf-8")
+        if "ExecStart=/usr/bin/sudokooler" not in unit.splitlines():
+            raise RuntimeError("Packaged unit must start /usr/bin/sudokooler")
+        for name in MAINTAINER_SCRIPTS:
+            subprocess.run(["sh", "-n", str(root / "DEBIAN" / name)], check=True)
 
 
 def main() -> int:

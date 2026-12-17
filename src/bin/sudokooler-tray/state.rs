@@ -17,8 +17,6 @@ pub struct TrayState {
     pub latest_telemetry: Option<Telemetry>,
     /// Active temperature display unit (`°C` or `°F`).
     pub temp_unit: TempUnit,
-    /// Whether the cooler HID device is currently open and receiving frames.
-    pub connected: bool,
     /// Whether display streaming is paused by the user.
     pub paused: bool,
     /// Most recent open, sensor, or USB write error message.
@@ -36,17 +34,11 @@ pub fn apply_event(state: &mut TrayState, event: RuntimeEvent) {
         }
         RuntimeEvent::Connected { device_name, .. } => {
             state.device_name = Some(device_name);
-            state.connected = true;
             state.last_error = None;
         }
         RuntimeEvent::WaitingForDevice => {
-            state.connected = false;
             state.latest_telemetry = None;
             state.last_error = None;
-        }
-        RuntimeEvent::OpenError(err) => {
-            state.connected = false;
-            state.last_error = Some(err);
         }
         RuntimeEvent::Telemetry {
             device_name,
@@ -56,77 +48,82 @@ pub fn apply_event(state: &mut TrayState, event: RuntimeEvent) {
             state.device_name = Some(device_name);
             state.latest_telemetry = Some(telemetry);
             state.temp_unit = temp_unit;
-            state.connected = true;
             state.last_error = None;
         }
         RuntimeEvent::Paused => {
             state.paused = true;
-            state.connected = false;
             state.latest_telemetry = None;
         }
         RuntimeEvent::Resumed => {
             state.paused = false;
         }
-        RuntimeEvent::SensorError(err) => {
+        RuntimeEvent::OpenError(err) | RuntimeEvent::SensorError(err) => {
             state.last_error = Some(err);
         }
         RuntimeEvent::WriteError(err) => {
-            state.connected = false;
             state.latest_telemetry = None;
             state.last_error = Some(err);
         }
-        RuntimeEvent::ShuttingDown => {
-            state.connected = false;
-        }
+        RuntimeEvent::ShuttingDown => {}
     }
 }
 
-/// Converts `temp_c` into `unit` and returns `(converted_value, unit_suffix)`.
-fn display_temp(temp_c: f32, unit: TempUnit) -> (f32, &'static str) {
-    let suffix = match unit {
-        TempUnit::C => "°C",
-        TempUnit::F => "°F",
-    };
-    (unit.from_celsius(temp_c), suffix)
+/// The popup and tooltip show the same state with different labels and separators.
+enum DisplayStatus<'a> {
+    Paused,
+    Reading(Telemetry),
+    Error(&'a str),
+    Waiting,
 }
 
-/// Formats the tray hover tooltip (clamped to 127 chars for `NOTIFYICONDATAW.szTip`).
-pub fn format_tooltip(state: &TrayState) -> String {
-    let raw = if state.paused {
-        "sudokooler — Display Paused".to_owned()
-    } else if let Some(t) = state.latest_telemetry {
-        let (temp, unit) = display_temp(t.cpu_temp_c, state.temp_unit);
+impl TrayState {
+    fn display_status(&self) -> DisplayStatus<'_> {
+        if self.paused {
+            DisplayStatus::Paused
+        } else if let Some(t) = self.latest_telemetry {
+            DisplayStatus::Reading(t)
+        } else if let Some(err) = &self.last_error {
+            DisplayStatus::Error(err)
+        } else {
+            DisplayStatus::Waiting
+        }
+    }
+
+    fn format_reading(&self, t: Telemetry, sep: &str) -> String {
+        let suffix = match self.temp_unit {
+            TempUnit::C => "°C",
+            TempUnit::F => "°F",
+        };
+        let temp = self.temp_unit.from_celsius(t.cpu_temp_c);
         format!(
-            "sudokooler — {temp:.1}{unit} | {}W | {}% | {} MHz",
+            "{temp:.1}{suffix}{sep}{}W{sep}{}%{sep}{} MHz",
             t.cpu_power_w, t.cpu_usage_pct, t.cpu_freq_mhz
         )
-    } else if let Some(err) = &state.last_error {
-        format!("sudokooler — {err}")
-    } else {
-        "sudokooler — Waiting for cooler...".to_owned()
-    };
+    }
+}
 
-    // `NOTIFYICONDATAW.szTip` is `[u16; 128]`, leaving room for at most 127 chars + NUL.
-    raw.chars().take(127).collect()
+/// Format the notification-area tooltip within the shell's size limit.
+pub fn format_tooltip(state: &TrayState) -> String {
+    let detail = match state.display_status() {
+        DisplayStatus::Paused => "Display Paused".to_owned(),
+        DisplayStatus::Reading(t) => state.format_reading(t, " | "),
+        DisplayStatus::Error(err) => err.to_owned(),
+        DisplayStatus::Waiting => "Waiting for cooler...".to_owned(),
+    };
+    format!("sudokooler — {detail}").chars().take(127).collect()
 }
 
 /// Formats the top disabled status line in the tray popup menu.
 pub fn format_status_line(state: &TrayState) -> String {
-    if state.paused {
-        return "Status: Display Paused".to_owned();
+    match state.display_status() {
+        DisplayStatus::Paused => "Status: Display Paused".to_owned(),
+        DisplayStatus::Reading(t) => {
+            let name = state.device_name.as_deref().unwrap_or("Cooler");
+            format!("{name}: {}", state.format_reading(t, " · "))
+        }
+        DisplayStatus::Error(err) => format!("Error: {err}"),
+        DisplayStatus::Waiting => "Status: Waiting for cooler...".to_owned(),
     }
-    if let Some(t) = state.latest_telemetry {
-        let (temp, unit) = display_temp(t.cpu_temp_c, state.temp_unit);
-        let name = state.device_name.as_deref().unwrap_or("Cooler");
-        return format!(
-            "{name}: {temp:.1}{unit} · {}W · {}% · {} MHz",
-            t.cpu_power_w, t.cpu_usage_pct, t.cpu_freq_mhz
-        );
-    }
-    if let Some(err) = &state.last_error {
-        return format!("Error: {err}");
-    }
-    "Status: Waiting for cooler...".to_owned()
 }
 
 /// Formats a concise human-readable sensor backend line for the tray popup menu.
@@ -184,6 +181,31 @@ mod tests {
         state.last_error = Some("x".repeat(200));
         state.latest_telemetry = None;
         assert_eq!(format_tooltip(&state).chars().count(), 127);
+    }
+
+    #[test]
+    fn tooltip_and_menu_prefer_a_reading_until_disconnect() {
+        let mut state = TrayState::default();
+        apply_event(
+            &mut state,
+            RuntimeEvent::Telemetry {
+                device_name: "SK700V".into(),
+                telemetry: sample_telemetry(),
+                temp_unit: TempUnit::C,
+            },
+        );
+        apply_event(&mut state, RuntimeEvent::SensorError("busy".into()));
+        assert_eq!(
+            format_status_line(&state),
+            "SK700V: 47.0°C · 40W · 16% · 5025 MHz"
+        );
+        assert_eq!(
+            format_tooltip(&state),
+            "sudokooler — 47.0°C | 40W | 16% | 5025 MHz"
+        );
+        apply_event(&mut state, RuntimeEvent::WriteError("disconnected".into()));
+        assert_eq!(format_status_line(&state), "Error: disconnected");
+        assert_eq!(format_tooltip(&state), "sudokooler — disconnected");
     }
 
     #[test]

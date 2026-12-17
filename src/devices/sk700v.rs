@@ -120,7 +120,17 @@ pub fn encode_packet(telemetry: &Telemetry, power_bar_max_w: u16, unit: TempUnit
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::devices::{decode_hex_packet, format_hex};
+
+    fn decode_hex_packet(hex: &str) -> [u8; 64] {
+        let mut packet = [0; 64];
+        let hex: String = hex.split_whitespace().collect();
+        let (pairs, remainder) = hex.as_bytes().as_chunks::<2>();
+        assert!(!pairs.is_empty() && remainder.is_empty() && pairs.len() <= packet.len());
+        for (byte, pair) in packet.iter_mut().zip(pairs) {
+            *byte = u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap();
+        }
+        packet
+    }
 
     #[test]
     fn matches_captured_sk700v_packets_byte_for_byte() {
@@ -202,14 +212,26 @@ mod tests {
         ];
 
         for (telemetry, expected_short_hex) in samples {
-            let expected = decode_hex_packet(expected_short_hex, 64).unwrap();
+            let expected = decode_hex_packet(expected_short_hex);
             let packet = encode_packet(&telemetry, 156, TempUnit::C);
-            assert_eq!(
-                format_hex(&packet),
-                format_hex(&expected),
-                "mismatch for {telemetry:?}"
-            );
+            assert_eq!(packet, expected, "mismatch for {telemetry:?}");
         }
+    }
+
+    #[test]
+    fn driver_uses_160_watt_power_bar_scale() {
+        // At 50 W the captured 156 W scale gives 32%, while the driver sends 31%.
+        let telemetry = Telemetry {
+            cpu_power_w: 50,
+            cpu_temp_c: 48.0,
+            cpu_usage_pct: 20,
+            cpu_freq_mhz: 5025,
+        };
+        let reports = Sk700vDriver
+            .encode_telemetry(&telemetry, TempUnit::C)
+            .unwrap();
+        let expected = decode_hex_packet("106801090d010200321f00424000001413a11d16");
+        assert_eq!(reports, vec![expected.to_vec()]);
     }
 
     #[test]
@@ -229,7 +251,7 @@ mod tests {
         // Sum of bytes [1..18]:
         // 0x68 + 0x01 + 0x09 + 0x0d + 0x01 + 0x02 + 0x03 + 0xe7 + 0x64 + 0x00
         // + 0x42 + 0xc6 + 0x00 + 0x00 + 0x64 + 0x27 + 0x0b = 0x36E -> 0x6E
-        let expected = decode_hex_packet("106801090d010203e7640042c6000064270b6e16", 64).unwrap();
+        let expected = decode_hex_packet("106801090d010203e7640042c6000064270b6e16");
         assert_eq!(reports[0], expected);
     }
 

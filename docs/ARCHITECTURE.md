@@ -22,13 +22,13 @@
 | --- | --- |
 | `src/lib.rs` | Library crate root re-exporting `devices`, `hid`, `runtime`, and `sensors` |
 | `src/main.rs` | `clap` CLI (`--list-devices`, `--dry-run`, `--json`, `--interval-ms`, `--count`), `Ctrl+C` shutdown |
-| `src/bin/sudokooler-tray/` | Native Win32 system tray companion (`tray`, `state`, `icon`, `settings`, `startup`, `winutil`) |
+| `src/bin/sudokooler-tray/` | Native Win32 system tray companion (`tray`, `state`, `icon`, `menu`, `settings`, `startup`, `winutil`) |
 | `src/runtime.rs` | Shared reconnect-aware polling loop, `RuntimeControl` (stop, pause/resume, live unit override), and `RuntimeEvent` stream |
 | `src/devices/mod.rs` | `DeviceRegistry`, `DeviceSpec`, `DeviceDriver` trait, `BUILTIN_DRIVERS`, and USB safety validator |
 | `src/devices/sk700v.rs` | `Sk700vDriver` hardware spec, init/shutdown frames, checksum calculator, and byte-for-byte capture unit tests |
 | `src/hid.rs` | `hidapi` interface enumeration (`list_sudokoo_devices`) and `CoolerDevice` lifecycle (`open_first`, `send_init`, `send_telemetry`, `send_shutdown`) |
 | `src/sensors/mod.rs` | `Telemetry` data contract, `SensorProvider` trait, and `default_provider()` OS factory |
-| `src/sensors/windows.rs` | Standalone Windows provider (`WindowsSensors`) using Win32 PDH + PawnIO (`AMDFamily17.bin` / `IntelMSR.bin`) |
+| `src/sensors/windows/` | Standalone Windows provider (`WindowsSensors`) using Win32 PDH + PawnIO (`AMDFamily17.bin` / `IntelMSR.bin`) |
 | `src/sensors/linux.rs` | Zero-dependency Linux provider (`LinuxSensors`) reading `/sys/class/hwmon`, `powercap`, `/proc/stat`, and `cpufreq` |
 
 ## Core Design Principles

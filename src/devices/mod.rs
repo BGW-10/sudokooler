@@ -2,8 +2,8 @@
 //!
 //! Each supported Sudokoo cooler model lives in its own submodule under `src/devices/`
 //! (for example, [`sk700v`]) and implements [`DeviceDriver`]. Built-in drivers are
-//! registered in [`BUILTIN_DRIVERS`] and validated against our `VID == 0x381C` hardware
-//! safety rules.
+//! loaded and validated by [`DeviceRegistry::builtin`], which enforces the
+//! Sudokoo vendor ID (`0x381C`).
 
 pub mod sk700v;
 
@@ -210,35 +210,6 @@ pub fn format_hex(bytes: &[u8]) -> String {
         let _ = write!(&mut out, "{b:02x}");
     }
     out
-}
-
-/// Parses a hex string (ignoring whitespace) and zero-pads it to `report_length` for unit tests.
-#[cfg(test)]
-pub(crate) fn decode_hex_packet(hex: &str, report_length: usize) -> Result<Vec<u8>> {
-    use anyhow::Context;
-
-    let clean: String = hex.chars().filter(|c| !c.is_whitespace()).collect();
-    if clean.is_empty() {
-        bail!("hex packet must not be empty");
-    }
-    if !clean.len().is_multiple_of(2) {
-        bail!("hex packet length ({}) must be even", clean.len());
-    }
-
-    let mut raw = Vec::with_capacity(clean.len() / 2);
-    for chunk in clean.as_bytes().as_chunks::<2>().0 {
-        let pair = std::str::from_utf8(chunk).with_context(|| {
-            format!(
-                "invalid UTF-8 in hex chunk '{}'",
-                String::from_utf8_lossy(chunk)
-            )
-        })?;
-        let byte =
-            u8::from_str_radix(pair, 16).with_context(|| format!("invalid hex byte '{pair}'"))?;
-        raw.push(byte);
-    }
-
-    pad_report(&raw, report_length)
 }
 
 #[cfg(test)]

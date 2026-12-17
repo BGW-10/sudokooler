@@ -4,6 +4,8 @@
 
 #[cfg_attr(not(windows), allow(dead_code))]
 mod icon;
+#[cfg(windows)]
+mod menu;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod settings;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -15,8 +17,7 @@ mod tray;
 #[cfg(windows)]
 mod winutil;
 
-#[cfg(windows)]
-use std::time::Duration;
+use sudokooler::runtime::RuntimeConfig;
 
 use anyhow::Result;
 use clap::Parser;
@@ -29,7 +30,7 @@ use clap::Parser;
 )]
 struct TrayCli {
     /// Polling interval in milliseconds.
-    #[arg(long, default_value_t = 1000)]
+    #[arg(long, default_value_t = RuntimeConfig::DEFAULT_INTERVAL_MS)]
     interval_ms: u64,
 
     /// Wait briefly for a previous instance to exit before acquiring the single-instance lock.
@@ -61,7 +62,7 @@ fn main() -> Result<()> {
 
         let registry =
             DeviceRegistry::builtin().context("failed to load Sudokoo device registry")?;
-        let interval = Duration::from_millis(cli.interval_ms.max(100));
+        let interval = RuntimeConfig::polling_interval(cli.interval_ms);
         let initial_settings = settings::load();
         tray::run_tray(registry, interval, initial_settings, cli.replace)
     }

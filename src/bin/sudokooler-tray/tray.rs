@@ -1,8 +1,5 @@
 //! Native Win32 system tray icon, context menu, and shared runtime integration.
 
-// Work around Clippy false positive on `thread_local!` macro expansion when `TrayApp` implements `Drop`.
-#![allow(clippy::missing_const_for_thread_local)]
-
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex};
@@ -11,20 +8,13 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use windows::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM,
+    ERROR_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
-use windows::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
-    Shell_NotifyIconW,
-};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
-    DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, HICON, HMENU, MB_ICONWARNING,
-    MB_OK, MENU_ITEM_FLAGS, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG,
-    MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
-    SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON, TrackPopupMenu,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, MB_ICONWARNING,
+    MB_OK, MSG, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
     TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY,
     WM_ENDSESSION, WM_LBUTTONUP, WM_QUERYENDSESSION, WM_RBUTTONUP, WNDCLASSW, WS_OVERLAPPEDWINDOW,
 };
@@ -32,31 +22,23 @@ use windows::core::PCWSTR;
 
 use sudokooler::devices::{DeviceRegistry, TempUnit};
 use sudokooler::runtime::{RuntimeConfig, RuntimeControl, run_loop};
-use sudokooler::sensors::SensorStatus;
 
-use crate::icon;
+use crate::icon::NotificationIcon;
+use crate::menu::{
+    self, CMD_INSTALL_PAWNIO, CMD_QUIT, CMD_RESTART_ADMIN, CMD_TOGGLE_PAUSE, CMD_TOGGLE_STARTUP,
+    CMD_UNIT_C, CMD_UNIT_F,
+};
 use crate::settings::{self, TraySettings};
 use crate::startup;
-use crate::state::{
-    TrayState, apply_event, format_sensor_line, format_status_line, format_tooltip,
-};
-use crate::winutil::{OwnedHandle, to_wide_null};
+use crate::state::{TrayState, apply_event, format_tooltip};
+use crate::winutil::{self, OwnedHandle, to_wide_null};
 
 const WM_TRAY_CALLBACK: u32 = WM_APP + 1;
 const WM_TRAY_UPDATE: u32 = WM_APP + 2;
 
-const CMD_UNIT_C: usize = 1001;
-const CMD_UNIT_F: usize = 1002;
-const CMD_TOGGLE_PAUSE: usize = 1003;
-const CMD_TOGGLE_STARTUP: usize = 1004;
-const CMD_RESTART_ADMIN: usize = 1005;
-const CMD_INSTALL_PAWNIO: usize = 1006;
-const CMD_QUIT: usize = 1007;
-
 /// Thread-local Win32 UI state owned by the tray message-loop thread.
 struct TrayApp {
-    hwnd: HWND,
-    hicon: Option<HICON>,
+    icon: NotificationIcon,
     taskbar_created_msg: u32,
     control: RuntimeControl,
     state: Arc<Mutex<TrayState>>,
@@ -69,188 +51,11 @@ thread_local! {
     static APP: RefCell<Option<TrayApp>> = const { RefCell::new(None) };
 }
 
-/// Copies `text` into the fixed 128-`u16` Win32 `szTip` buffer, preserving the trailing NUL.
-fn copy_wide_tip(dst: &mut [u16; 128], text: &str) {
-    dst.fill(0);
-    for (slot, unit) in dst.iter_mut().take(127).zip(text.encode_utf16()) {
-        *slot = unit;
-    }
-}
-
-/// Builds a `NOTIFYICONDATAW` payload for `(hwnd, uID = 1)` with icon, callback, and tooltip.
-fn make_nid(hwnd: HWND, hicon: Option<HICON>, tip: &str) -> NOTIFYICONDATAW {
-    let mut nid = NOTIFYICONDATAW {
-        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
-        hWnd: hwnd,
-        uID: 1,
-        uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
-        uCallbackMessage: WM_TRAY_CALLBACK,
-        hIcon: hicon.unwrap_or_default(),
-        ..Default::default()
-    };
-    copy_wide_tip(&mut nid.szTip, tip);
-    nid
-}
-
 /// Reads the current formatted tooltip from `app.state`, falling back if the mutex is poisoned.
 fn current_tooltip(app: &TrayApp) -> String {
     match app.state.lock() {
         Ok(state) => format_tooltip(&state),
         Err(_) => "sudokooler".to_owned(),
-    }
-}
-
-/// Registers the notification-area icon (`NIM_ADD`) with the Windows shell.
-fn add_tray_icon(app: &TrayApp) {
-    let tip = current_tooltip(app);
-    let nid = make_nid(app.hwnd, app.hicon, &tip);
-    // SAFETY: `nid` is initialized with valid `cbSize`, `hWnd`, and NUL-terminated `szTip`.
-    unsafe {
-        let _ = Shell_NotifyIconW(NIM_ADD, &nid);
-    }
-}
-
-/// Updates the existing notification-area icon tooltip (`NIM_MODIFY`).
-fn update_tray_tooltip(app: &TrayApp) {
-    let tip = current_tooltip(app);
-    let mut nid = NOTIFYICONDATAW {
-        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
-        hWnd: app.hwnd,
-        uID: 1,
-        uFlags: NIF_TIP,
-        ..Default::default()
-    };
-    copy_wide_tip(&mut nid.szTip, &tip);
-    // SAFETY: `nid` is initialized with valid `cbSize`, `hWnd`, and NUL-terminated `szTip`.
-    unsafe {
-        let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
-    }
-}
-
-/// Unregisters the notification-area icon (`NIM_DELETE`) on shutdown.
-fn remove_tray_icon(hwnd: HWND) {
-    let nid = NOTIFYICONDATAW {
-        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
-        hWnd: hwnd,
-        uID: 1,
-        ..Default::default()
-    };
-    // SAFETY: `nid` identifies the registered icon `(hwnd, 1)`.
-    unsafe {
-        let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
-    }
-}
-
-/// Appends a Win32 popup menu item with `flags` and command `id`.
-fn append_item(menu: HMENU, flags: u32, id: usize, label: &str) {
-    let wide = to_wide_null(label);
-    // SAFETY: `menu` is a valid `HMENU` and `wide` is NUL-terminated UTF-16.
-    unsafe {
-        let _ = AppendMenuW(menu, MENU_ITEM_FLAGS(flags), id, PCWSTR(wide.as_ptr()));
-    }
-}
-
-/// Appends a checkable menu item whose checkmark reflects `checked`.
-fn append_checked_item(menu: HMENU, id: usize, label: &str, checked: bool) {
-    let check_flag = if checked {
-        MF_CHECKED.0
-    } else {
-        MF_UNCHECKED.0
-    };
-    append_item(menu, MF_STRING.0 | check_flag, id, label);
-}
-
-/// Appends a horizontal separator line to `menu`.
-fn append_separator(menu: HMENU) {
-    // SAFETY: separator item ignores `lpNewItem`.
-    unsafe {
-        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-    }
-}
-
-/// Builds and displays the Win32 popup context menu at the cursor position.
-fn show_context_menu(app: &TrayApp) {
-    // SAFETY: `CreatePopupMenu` creates a fresh menu destroyed below.
-    let Ok(menu) = (unsafe { CreatePopupMenu() }) else {
-        return;
-    };
-
-    let snapshot = app.state.lock().map(|s| s.clone()).unwrap_or_default();
-    let startup_on = startup::is_startup_enabled();
-    let elevated = startup::is_elevated();
-
-    append_item(
-        menu,
-        MF_STRING.0 | MF_GRAYED.0,
-        0,
-        &format_status_line(&snapshot),
-    );
-    append_item(
-        menu,
-        MF_STRING.0 | MF_GRAYED.0,
-        0,
-        &format_sensor_line(&snapshot),
-    );
-    append_separator(menu);
-
-    append_checked_item(
-        menu,
-        CMD_UNIT_C,
-        "Celsius (°C)",
-        snapshot.temp_unit == TempUnit::C,
-    );
-    append_checked_item(
-        menu,
-        CMD_UNIT_F,
-        "Fahrenheit (°F)",
-        snapshot.temp_unit == TempUnit::F,
-    );
-    append_checked_item(menu, CMD_TOGGLE_PAUSE, "Display Active", !snapshot.paused);
-    append_separator(menu);
-    append_checked_item(menu, CMD_TOGGLE_STARTUP, "Run at Startup", startup_on);
-
-    match snapshot.sensor_status {
-        Some(SensorStatus::ElevationRequired) if !elevated => {
-            append_item(
-                menu,
-                MF_STRING.0,
-                CMD_RESTART_ADMIN,
-                "Restart as Administrator",
-            );
-        }
-        Some(
-            SensorStatus::ElevationRequired
-            | SensorStatus::ModuleMissing
-            | SensorStatus::DriverUnavailable,
-        ) => {
-            append_item(
-                menu,
-                MF_STRING.0,
-                CMD_INSTALL_PAWNIO,
-                "Install PawnIO Driver...",
-            );
-        }
-        _ => {}
-    }
-
-    append_separator(menu);
-    append_item(menu, MF_STRING.0, CMD_QUIT, "Quit");
-
-    let mut pt = POINT::default();
-    // SAFETY: `pt` is a valid out-pointer; `SetForegroundWindow` + `TrackPopupMenu` is standard Win32 tray menu handling.
-    unsafe {
-        let _ = GetCursorPos(&mut pt);
-        let _ = SetForegroundWindow(app.hwnd);
-        let _ = TrackPopupMenu(
-            menu,
-            TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RIGHTBUTTON,
-            pt.x,
-            pt.y,
-            Some(0),
-            app.hwnd,
-            None,
-        );
-        let _ = DestroyMenu(menu);
     }
 }
 
@@ -270,14 +75,45 @@ fn show_warning(hwnd: HWND, title: &str, body: &str) {
 }
 
 /// Dispatches a `WM_COMMAND` menu selection.
-///
-/// UI actions that synchronously re-enter `wnd_proc` (`MessageBoxW`, `DestroyWindow`) are
-/// deferred until after `APP` is no longer mutably borrowed to avoid a `RefCell` panic.
-fn handle_command(cmd_id: usize) {
-    let mut should_destroy = false;
-    let mut restart_admin = false;
-    let mut warning: Option<(HWND, String)> = None;
+fn handle_command(hwnd: HWND, cmd_id: usize) {
+    // Some menu actions synchronously dispatch window messages, including WM_DESTROY.
+    // Only the display settings need mutable access to APP.
+    match cmd_id {
+        CMD_QUIT | CMD_RESTART_ADMIN => {
+            if cmd_id == CMD_QUIT || matches!(winutil::relaunch_elevated(), Ok(true)) {
+                // SAFETY: hwnd belongs to the current message-loop thread.
+                unsafe {
+                    let _ = DestroyWindow(hwnd);
+                }
+            }
+        }
+        CMD_INSTALL_PAWNIO => {
+            if let Err(err) = winutil::launch_pawnio_setup_or_website() {
+                show_warning(
+                    hwnd,
+                    "sudokooler",
+                    &format!("Could not launch PawnIO installer:\n{err:#}"),
+                );
+            }
+        }
+        CMD_TOGGLE_STARTUP => {
+            let enable = !startup::is_startup_enabled();
+            if let Ok(exe) = std::env::current_exe()
+                && let Err(err) = startup::set_startup_enabled(enable, &exe)
+            {
+                show_warning(
+                    hwnd,
+                    "sudokooler",
+                    &format!("Could not update startup task:\n{err:#}"),
+                );
+            }
+        }
+        CMD_UNIT_C | CMD_UNIT_F | CMD_TOGGLE_PAUSE => update_display_settings(cmd_id),
+        _ => {}
+    }
+}
 
+fn update_display_settings(cmd_id: usize) {
     APP.with(|cell| {
         let mut borrow = cell.borrow_mut();
         let Some(app) = borrow.as_mut() else {
@@ -297,7 +133,6 @@ fn handle_command(cmd_id: usize) {
                 }
                 app.settings.temp_unit = Some(unit);
                 let _ = settings::save(&app.settings);
-                update_tray_tooltip(app);
             }
             CMD_TOGGLE_PAUSE => {
                 let next_paused = !app.control.is_paused();
@@ -305,68 +140,29 @@ fn handle_command(cmd_id: usize) {
                 if let Ok(mut s) = app.state.lock() {
                     s.paused = next_paused;
                 }
-                update_tray_tooltip(app);
-            }
-            CMD_TOGGLE_STARTUP => {
-                let enable = !startup::is_startup_enabled();
-                if let Ok(exe) = std::env::current_exe()
-                    && let Err(err) = startup::set_startup_enabled(enable, &exe)
-                {
-                    warning = Some((app.hwnd, format!("Could not update startup task:\n{err:#}")));
-                }
-            }
-            CMD_RESTART_ADMIN => {
-                restart_admin = true;
-            }
-            CMD_INSTALL_PAWNIO => {
-                if let Err(err) = startup::launch_pawnio_setup_or_website() {
-                    warning = Some((
-                        app.hwnd,
-                        format!("Could not launch PawnIO installer:\n{err:#}"),
-                    ));
-                }
-            }
-            CMD_QUIT => {
-                should_destroy = true;
             }
             _ => {}
         }
     });
+    update_tooltip();
+}
 
-    if let Some((hwnd, msg)) = warning {
-        show_warning(hwnd, "sudokooler", &msg);
-    }
-
-    if restart_admin && let Ok(true) = startup::relaunch_elevated() {
-        should_destroy = true;
-    }
-
-    if should_destroy {
-        APP.with(|cell| {
-            if let Some(app) = cell.borrow().as_ref() {
-                // SAFETY: `app.hwnd` is our message window.
-                unsafe {
-                    let _ = DestroyWindow(app.hwnd);
-                }
-            }
-        });
-    }
+fn update_tooltip() {
+    APP.with(|cell| {
+        if let Some(app) = cell.borrow().as_ref() {
+            app.icon.update(&current_tooltip(app));
+        }
+    });
 }
 
 /// Tears down the tray icon, stops and joins the worker thread, and destroys the icon handle.
 fn shutdown_app() {
     let taken = APP.with(|cell| cell.borrow_mut().take());
     if let Some(mut app) = taken {
-        remove_tray_icon(app.hwnd);
+        app.icon.remove();
         app.control.stop();
         if let Some(worker) = app.worker.take() {
             let _ = worker.join();
-        }
-        if let Some(hicon) = app.hicon {
-            // SAFETY: `hicon` was created via `CreateIconFromResourceEx` or `LoadIconW`.
-            unsafe {
-                let _ = DestroyIcon(hicon);
-            }
         }
     }
 }
@@ -387,7 +183,7 @@ unsafe extern "system" fn wnd_proc(
     if taskbar_created != 0 && msg == taskbar_created {
         APP.with(|cell| {
             if let Some(app) = cell.borrow().as_ref() {
-                add_tray_icon(app);
+                app.icon.add(&current_tooltip(app));
             }
         });
         return LRESULT(0);
@@ -401,25 +197,27 @@ unsafe extern "system" fn wnd_proc(
                 || event_code == WM_CONTEXTMENU
                 || event_code == WM_LBUTTONUP
             {
-                APP.with(|cell| {
-                    if let Some(app) = cell.borrow().as_ref() {
-                        show_context_menu(app);
-                    }
+                let snapshot = APP.with(|cell| {
+                    cell.borrow().as_ref().map(|app| {
+                        app.state
+                            .lock()
+                            .map(|state| state.clone())
+                            .unwrap_or_default()
+                    })
                 });
+                if let Some(state) = snapshot {
+                    menu::show_context_menu(hwnd, &state);
+                }
             }
             LRESULT(0)
         }
         WM_TRAY_UPDATE => {
-            APP.with(|cell| {
-                if let Some(app) = cell.borrow().as_ref() {
-                    update_tray_tooltip(app);
-                }
-            });
+            update_tooltip();
             LRESULT(0)
         }
         WM_COMMAND => {
             let cmd_id = wparam.0 & 0xFFFF;
-            handle_command(cmd_id);
+            handle_command(hwnd, cmd_id);
             LRESULT(0)
         }
         // Allow Windows logoff/shutdown and turn off the cooler display cleanly on exit.
@@ -465,19 +263,8 @@ fn acquire_single_instance(replace: bool) -> Result<Option<OwnedHandle>> {
     Ok(None)
 }
 
-/// Runs the Win32 system tray icon, background [`run_loop`] worker, and message loop.
-pub fn run_tray(
-    registry: DeviceRegistry,
-    interval: Duration,
-    initial_settings: TraySettings,
-    replace: bool,
-) -> Result<()> {
-    // 1. Ensure only one tray instance runs at a time (waiting briefly if `--replace` was passed).
-    let Some(mutex_guard) = acquire_single_instance(replace)? else {
-        return Ok(());
-    };
-
-    // 2. Register and create a hidden message window for tray callbacks and session events.
+/// Register the hidden window used for tray callbacks and session events.
+fn create_message_window() -> Result<HWND> {
     let class_name = to_wide_null("SudokoolerTrayWindow");
     let title = to_wide_null("sudokooler");
     // SAFETY: `GetModuleHandleW(None)` retrieves the current process HMODULE.
@@ -497,7 +284,7 @@ pub fn run_tray(
     }
 
     // SAFETY: creates a hidden message-only-style top-level window for tray & session events.
-    let hwnd = unsafe {
+    unsafe {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
             PCWSTR(class_name.as_ptr()),
@@ -513,15 +300,30 @@ pub fn run_tray(
             None,
         )
     }
-    .context("CreateWindowExW failed")?;
+    .context("CreateWindowExW failed")
+}
 
-    // 3. Register shell taskbar-restart recovery and load the embedded tray icon.
+/// Runs the Win32 system tray icon, background [`run_loop`] worker, and message loop.
+pub fn run_tray(
+    registry: DeviceRegistry,
+    interval: Duration,
+    initial_settings: TraySettings,
+    replace: bool,
+) -> Result<()> {
+    // Ensure only one tray instance runs at a time (waiting briefly if `--replace` was passed).
+    let Some(mutex_guard) = acquire_single_instance(replace)? else {
+        return Ok(());
+    };
+
+    let hwnd = create_message_window()?;
+
+    // Register shell taskbar-restart recovery and load the embedded tray icon.
     let taskbar_msg_name = to_wide_null("TaskbarCreated");
     // SAFETY: `taskbar_msg_name` is NUL-terminated UTF-16.
     let taskbar_created_msg = unsafe { RegisterWindowMessageW(PCWSTR(taskbar_msg_name.as_ptr())) };
-    let hicon = icon::load_tray_icon();
+    let icon = NotificationIcon::new(hwnd, WM_TRAY_CALLBACK);
 
-    // 4. Initialize shared runtime controls and tray state from persisted settings.
+    // Initialize shared runtime controls and tray state from persisted settings.
     let control = RuntimeControl::new();
     if let Some(unit) = initial_settings.temp_unit {
         control.set_temp_unit_override(Some(unit));
@@ -533,7 +335,7 @@ pub fn run_tray(
     };
     let state = Arc::new(Mutex::new(initial_state));
 
-    // 5. Spawn the synchronous cooler polling loop; pass `hwnd` as `isize` since `HWND` is `!Send`.
+    // Spawn the synchronous cooler polling loop; pass `hwnd` as `isize` since `HWND` is `!Send`.
     let worker_control = control.clone();
     let worker_state = Arc::clone(&state);
     let hwnd_raw = hwnd.0 as isize;
@@ -542,8 +344,7 @@ pub fn run_tray(
         .spawn(move || {
             let config = RuntimeConfig {
                 interval,
-                max_count: 0,
-                reconnect_backoff: Duration::from_secs(2),
+                ..RuntimeConfig::default()
             };
             let _ = run_loop(&registry, &config, &worker_control, |event| {
                 if let Ok(mut s) = worker_state.lock() {
@@ -558,11 +359,10 @@ pub fn run_tray(
         })
         .context("failed to spawn sudokooler worker thread")?;
 
-    // 6. Install thread-local state, register the tray icon, and run the Win32 message loop.
+    // Install thread-local state, register the tray icon, and run the Win32 message loop.
     APP.with(|cell| {
         let app = TrayApp {
-            hwnd,
-            hicon,
+            icon,
             taskbar_created_msg,
             control,
             state,
@@ -570,18 +370,56 @@ pub fn run_tray(
             settings: initial_settings,
             _mutex_guard: mutex_guard,
         };
-        add_tray_icon(&app);
+        app.icon.add(&current_tooltip(&app));
         *cell.borrow_mut() = Some(app);
     });
 
     let mut msg = MSG::default();
-    // SAFETY: standard Win32 message loop until `WM_QUIT` (`GetMessageW` returns 0 or -1).
-    unsafe {
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
+    loop {
+        // SAFETY: msg is writable and this thread owns the message queue.
+        match unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 {
+            -1 => {
+                let err = std::io::Error::last_os_error();
+                shutdown_app();
+                return Err(err).context("GetMessageW failed");
+            }
+            0 => break,
+            _ => {
+                // SAFETY: GetMessageW supplied a valid message.
+                unsafe {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
         }
     }
-
+    shutdown_app();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quit_allows_destroy_to_take_app_and_stop_runtime() {
+        let hwnd = create_message_window().unwrap();
+        let control = RuntimeControl::new();
+        APP.with(|cell| {
+            *cell.borrow_mut() = Some(TrayApp {
+                icon: NotificationIcon::new(hwnd, WM_TRAY_CALLBACK),
+                taskbar_created_msg: 0,
+                control: control.clone(),
+                state: Default::default(),
+                worker: None,
+                settings: TraySettings::default(),
+                _mutex_guard: OwnedHandle(Default::default()),
+            });
+        });
+
+        // DestroyWindow calls wnd_proc synchronously, including WM_DESTROY.
+        handle_command(hwnd, CMD_QUIT);
+        assert!(!control.is_running());
+        APP.with(|cell| assert!(cell.borrow().is_none()));
+    }
 }

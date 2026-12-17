@@ -1,4 +1,4 @@
-//! Embedded application icon and ICO entry loader.
+//! Embedded ICO resources and Windows notification-area icon lifecycle.
 
 /// Multi-resolution (`16x16` + `32x32` 32-bit BGRA) Windows `.ico` asset.
 pub const APP_ICO_BYTES: &[u8] = include_bytes!("../../../assets/sudokooler.ico");
@@ -48,25 +48,116 @@ pub fn select_ico_entry(ico: &[u8], preferred_size: u8) -> Option<&[u8]> {
     fallback
 }
 
-/// Loads the embedded tray `HICON` (or falls back to the default application icon).
 #[cfg(windows)]
-pub fn load_tray_icon() -> Option<windows::Win32::UI::WindowsAndMessaging::HICON> {
+pub use notification::NotificationIcon;
+
+#[cfg(windows)]
+mod notification {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::Shell::{
+        NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+        Shell_NotifyIconW,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateIconFromResourceEx, IDI_APPLICATION, LR_DEFAULTCOLOR, LoadIconW,
+        CreateIconFromResourceEx, DestroyIcon, HICON, IDI_APPLICATION, LR_DEFAULTCOLOR, LoadIconW,
     };
 
-    if let Some(entry) = select_ico_entry(APP_ICO_BYTES, 32) {
-        // `0x0003_0000` is the required Win32 `dwVersion` constant for icon resources.
-        // SAFETY: `entry` is a valid ICO DIB image payload embedded at compile time.
-        if let Ok(icon) =
-            unsafe { CreateIconFromResourceEx(entry, true, 0x0003_0000, 32, 32, LR_DEFAULTCOLOR) }
-        {
-            return Some(icon);
+    use super::{APP_ICO_BYTES, select_ico_entry};
+
+    enum Icon {
+        Owned(HICON),
+        Shared(HICON),
+    }
+
+    impl Icon {
+        fn load() -> Option<Self> {
+            if let Some(entry) = select_ico_entry(APP_ICO_BYTES, 32) {
+                // SAFETY: the embedded resource is a valid ICO DIB payload.
+                if let Ok(icon) = unsafe {
+                    CreateIconFromResourceEx(entry, true, 0x0003_0000, 32, 32, LR_DEFAULTCOLOR)
+                } {
+                    return Some(Self::Owned(icon));
+                }
+            }
+            // SAFETY: Windows owns the shared fallback icon.
+            unsafe { LoadIconW(None, IDI_APPLICATION) }
+                .ok()
+                .map(Self::Shared)
         }
     }
 
-    // SAFETY: `IDI_APPLICATION` is a standard system icon resource.
-    unsafe { LoadIconW(None, IDI_APPLICATION) }.ok()
+    impl Drop for Icon {
+        fn drop(&mut self) {
+            if let Self::Owned(handle) = self {
+                // SAFETY: CreateIconFromResourceEx created this non-shared handle.
+                unsafe {
+                    let _ = DestroyIcon(*handle);
+                }
+            }
+        }
+    }
+
+    pub struct NotificationIcon {
+        hwnd: HWND,
+        callback: u32,
+        icon: Option<Icon>,
+    }
+
+    impl NotificationIcon {
+        pub fn new(hwnd: HWND, callback: u32) -> Self {
+            Self {
+                hwnd,
+                callback,
+                icon: Icon::load(),
+            }
+        }
+
+        fn data(&self) -> NOTIFYICONDATAW {
+            NOTIFYICONDATAW {
+                cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+                hWnd: self.hwnd,
+                uID: 1,
+                ..Default::default()
+            }
+        }
+
+        fn with_tip(&self, tip: &str) -> NOTIFYICONDATAW {
+            let mut data = self.data();
+            data.uFlags = NIF_TIP;
+            // The zero-initialized last unit terminates the tooltip.
+            for (slot, unit) in data.szTip.iter_mut().take(127).zip(tip.encode_utf16()) {
+                *slot = unit;
+            }
+            data
+        }
+
+        pub fn add(&self, tip: &str) {
+            let mut data = self.with_tip(tip);
+            data.uFlags |= NIF_ICON | NIF_MESSAGE;
+            data.uCallbackMessage = self.callback;
+            if let Some(Icon::Owned(handle) | Icon::Shared(handle)) = &self.icon {
+                data.hIcon = *handle;
+            }
+            // SAFETY: the window and icon outlive registration.
+            unsafe {
+                let _ = Shell_NotifyIconW(NIM_ADD, &data);
+            }
+        }
+
+        pub fn update(&self, tip: &str) {
+            // SAFETY: the payload identifies this icon and holds a terminated tooltip.
+            unsafe {
+                let _ = Shell_NotifyIconW(NIM_MODIFY, &self.with_tip(tip));
+            }
+        }
+
+        pub fn remove(&self) {
+            // SAFETY: the window and ID identify this icon.
+            unsafe {
+                let _ = Shell_NotifyIconW(NIM_DELETE, &self.data());
+            }
+        }
+    }
 }
 
 #[cfg(test)]
