@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use sudokooler::config::TempUnit;
+use sudokooler::devices::TempUnit;
 
 /// User preferences persisted to `%APPDATA%\sudokooler\settings.toml`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

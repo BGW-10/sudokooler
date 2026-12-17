@@ -1,4 +1,4 @@
-//! Sudokoo SK700V 64-byte USB HID wire protocol (`VID = 0x381C`, `PID = 0x0003`).
+//! Sudokoo SK700V 64-byte USB HID device driver (`VID = 0x381C`, `PID = 0x0003`).
 //!
 //! All SK700V HID reports are zero-padded to **64 bytes** starting with Report ID `0x10`:
 //!
@@ -13,40 +13,53 @@
 //!   [18]=sum(pkt[1..18]) & 0xFF  [19]=0x16  [20..=63]=0x00
 //! ```
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 
-use crate::config::{DeviceProfile, TempUnit};
 use crate::sensors::Telemetry;
 
-use super::DisplayProtocol;
+use super::{DeviceDriver, DeviceSpec, SUDOKOO_VID, TempUnit, pad_report};
 
-/// Protocol encoder for the Sudokoo SK700V digital segmented cooler display.
-pub struct Sk700vProtocol;
+/// Hardware specification for the Sudokoo SK700V.
+///
+/// Power bar is scaled 0..100 against `power_bar_max_w` (integer floor: `power * 100 / max`).
+/// MasterCraft captures on Ryzen 9800X3D (120W TDP * 1.3) match 156 W; 160 W is a safe default.
+pub const SPEC: DeviceSpec = DeviceSpec {
+    name: "Sudokoo SK700V",
+    protocol: "sk700v",
+    vid: SUDOKOO_VID,
+    pid: 0x0003,
+    enabled: true,
+    verified: true,
+    report_id: 0x10,
+    report_length: 64,
+    power_bar_max_w: 160,
+    default_temp_unit: TempUnit::C,
+    usage_page: None,
+    interface_number: None,
+};
 
-impl DisplayProtocol for Sk700vProtocol {
-    fn name(&self) -> &'static str {
-        "sk700v"
+const INIT_FRAME: &[u8] = &[0x10, 0x68, 0x01, 0x09, 0x02, 0x03, 0x01, 0x78, 0x16];
+const SHUTDOWN_FRAME: &[u8] = &[0x10, 0x68, 0x01, 0x09, 0x02, 0x03, 0x00, 0x77, 0x16];
+
+/// Device driver for the Sudokoo SK700V digital segmented cooler display.
+pub struct Sk700vDriver;
+
+impl DeviceDriver for Sk700vDriver {
+    fn spec(&self) -> &'static DeviceSpec {
+        &SPEC
     }
 
-    fn validate_profile(&self, profile: &DeviceProfile) -> Result<()> {
-        if !(20..=64).contains(&profile.report_length) {
-            bail!(
-                "invalid profile '{}': sk700v report_length {} must be in 20..=64",
-                profile.name,
-                profile.report_length
-            );
-        }
-        Ok(())
+    fn init_reports(&self) -> Result<Vec<Vec<u8>>> {
+        Ok(vec![pad_report(INIT_FRAME, SPEC.report_length)?])
     }
 
-    fn encode_telemetry(
-        &self,
-        telemetry: &Telemetry,
-        profile: &DeviceProfile,
-    ) -> Result<Vec<Vec<u8>>> {
-        self.validate_profile(profile)?;
-        let frame = encode_packet(telemetry, profile);
-        Ok(vec![frame[..profile.report_length].to_vec()])
+    fn shutdown_reports(&self) -> Result<Vec<Vec<u8>>> {
+        Ok(vec![pad_report(SHUTDOWN_FRAME, SPEC.report_length)?])
+    }
+
+    fn encode_telemetry(&self, telemetry: &Telemetry, unit: TempUnit) -> Result<Vec<Vec<u8>>> {
+        let frame = encode_packet(telemetry, SPEC.power_bar_max_w, unit);
+        Ok(vec![frame[..SPEC.report_length].to_vec()])
     }
 }
 
@@ -60,10 +73,10 @@ pub fn compute_checksum(frame: &[u8]) -> u8 {
 }
 
 /// Encodes a [`Telemetry`] sample into the raw 64-byte SK700V HID report.
-pub fn encode_packet(telemetry: &Telemetry, profile: &DeviceProfile) -> [u8; 64] {
+pub fn encode_packet(telemetry: &Telemetry, power_bar_max_w: u16, unit: TempUnit) -> [u8; 64] {
     let mut pkt = [0u8; 64];
 
-    pkt[0] = profile.report_id;
+    pkt[0] = SPEC.report_id;
     pkt[1] = 0x68;
     pkt[2] = 0x01;
     pkt[3] = 0x09;
@@ -74,7 +87,7 @@ pub fn encode_packet(telemetry: &Telemetry, profile: &DeviceProfile) -> [u8; 64]
     let power_w = telemetry.cpu_power_w.min(999);
     pkt[7..9].copy_from_slice(&power_w.to_be_bytes());
 
-    let max_w = u32::from(profile.power_bar_max_w.max(1));
+    let max_w = u32::from(power_bar_max_w.max(1));
     let power_bar_pct = ((u32::from(power_w) * 100) / max_w).min(100) as u8;
     pkt[9] = power_bar_pct;
 
@@ -83,7 +96,7 @@ pub fn encode_packet(telemetry: &Telemetry, profile: &DeviceProfile) -> [u8; 64]
     } else {
         0.0
     };
-    let (unit_flag, temp_val) = match profile.temp_unit {
+    let (unit_flag, temp_val) = match unit {
         TempUnit::C => (0x00u8, temp_c),
         TempUnit::F => (0x01u8, temp_c * 9.0 / 5.0 + 32.0),
     };
@@ -102,36 +115,12 @@ pub fn encode_packet(telemetry: &Telemetry, profile: &DeviceProfile) -> [u8; 64]
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{ProtocolKind, SUDOKOO_VID};
-    use crate::hid::protocol::{decode_hex_packet, for_protocol, format_hex};
-
-    fn sk700v_profile(power_bar_max_w: u16, temp_unit: TempUnit) -> DeviceProfile {
-        DeviceProfile {
-            name: "Sudokoo SK700V".to_string(),
-            vid: SUDOKOO_VID,
-            pid: 0x0003,
-            protocol: ProtocolKind::Sk700v,
-            enabled: true,
-            verified: true,
-            report_id: 0x10,
-            report_length: 64,
-            power_bar_max_w,
-            temp_unit,
-            usage_page: None,
-            interface_number: None,
-            init_packets: vec!["106801090203017816".to_string()],
-            shutdown_packets: vec!["106801090203007716".to_string()],
-        }
-    }
+    use crate::devices::{decode_hex_packet, format_hex};
 
     #[test]
     fn matches_captured_sk700v_packets_byte_for_byte() {
         // MasterCraft USB HID captures were recorded on a Ryzen 9800X3D
         // using floor(power_w * 100 / 156) for the power bar byte.
-        let profile = sk700v_profile(156, TempUnit::C);
-        let protocol = for_protocol(profile.protocol);
-        assert_eq!(protocol.name(), "sk700v");
-
         let samples = [
             (
                 Telemetry {
@@ -209,11 +198,9 @@ mod tests {
 
         for (telemetry, expected_short_hex) in samples {
             let expected = decode_hex_packet(expected_short_hex, 64).unwrap();
-            let reports = protocol.encode_telemetry(&telemetry, &profile).unwrap();
-            assert_eq!(reports.len(), 1);
-            assert_eq!(reports[0].len(), 64);
+            let packet = encode_packet(&telemetry, 156, TempUnit::C);
             assert_eq!(
-                format_hex(&reports[0]),
+                format_hex(&packet),
                 format_hex(&expected),
                 "mismatch for {telemetry:?}"
             );
@@ -224,15 +211,14 @@ mod tests {
     fn matches_max_values_packet() {
         // Boundary frame verification: 999W (0x03E7), 100% power bar, 99.0C (BE f32),
         // 100% load, 9995 MHz (0x270B).
-        let profile = sk700v_profile(160, TempUnit::C);
         let telemetry = Telemetry {
             cpu_power_w: 999,
             cpu_temp_c: 99.0,
             cpu_usage_pct: 100,
             cpu_freq_mhz: 9995,
         };
-        let reports = Sk700vProtocol
-            .encode_telemetry(&telemetry, &profile)
+        let reports = Sk700vDriver
+            .encode_telemetry(&telemetry, TempUnit::C)
             .unwrap();
 
         // Sum of bytes [1..18]:
@@ -244,14 +230,13 @@ mod tests {
 
     #[test]
     fn encodes_fahrenheit_flag_and_conversion() {
-        let profile = sk700v_profile(160, TempUnit::F);
         let telemetry = Telemetry {
             cpu_power_w: 0,
             cpu_temp_c: 25.0, // 77.0 F -> 0x429a0000
             cpu_usage_pct: 5,
             cpu_freq_mhz: 3600,
         };
-        let pkt = encode_packet(&telemetry, &profile);
+        let pkt = encode_packet(&telemetry, 160, TempUnit::F);
         assert_eq!(pkt[10], 0x01);
         assert_eq!(&pkt[11..15], &77.0f32.to_be_bytes());
         assert_eq!(pkt[18], compute_checksum(&pkt));
@@ -260,17 +245,19 @@ mod tests {
 
     #[test]
     fn init_and_shutdown_packets_have_valid_checksums_and_padding() {
-        let init = decode_hex_packet("106801090203017816", 64).unwrap();
-        let off = decode_hex_packet("106801090203007716", 64).unwrap();
+        let init = Sk700vDriver.init_reports().unwrap();
+        let off = Sk700vDriver.shutdown_reports().unwrap();
 
-        assert_eq!(init.len(), 64);
-        assert_eq!(off.len(), 64);
+        assert_eq!(init.len(), 1);
+        assert_eq!(off.len(), 1);
+        assert_eq!(init[0].len(), 64);
+        assert_eq!(off[0].len(), 64);
 
-        let init_csum = init[1..7].iter().fold(0u8, |a, &b| a.wrapping_add(b));
-        let off_csum = off[1..7].iter().fold(0u8, |a, &b| a.wrapping_add(b));
-        assert_eq!(init_csum, init[7]);
-        assert_eq!(off_csum, off[7]);
-        assert!(init[9..].iter().all(|&b| b == 0));
-        assert!(off[9..].iter().all(|&b| b == 0));
+        let init_csum = init[0][1..7].iter().fold(0u8, |a, &b| a.wrapping_add(b));
+        let off_csum = off[0][1..7].iter().fold(0u8, |a, &b| a.wrapping_add(b));
+        assert_eq!(init_csum, init[0][7]);
+        assert_eq!(off_csum, off[0][7]);
+        assert!(init[0][9..].iter().all(|&b| b == 0));
+        assert!(off[0][9..].iter().all(|&b| b == 0));
     }
 }

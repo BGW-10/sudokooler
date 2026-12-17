@@ -1,19 +1,16 @@
 //! CLI entrypoint and 1 Hz display-polling daemon for Sudokoo USB HID CPU coolers.
 //!
-//! Coordinates configuration loading ([`config`]), platform CPU telemetry
-//! ([`sensors`]), packet encoding ([`hid::protocol`]), and safe reconnect-aware USB
-//! HID transport ([`hid`]).
+//! Coordinates built-in device drivers ([`sudokooler::devices`]), platform CPU telemetry
+//! ([`sudokooler::sensors`]), and safe reconnect-aware USB HID transport ([`sudokooler::hid`]).
 
-use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::Parser;
 use serde::Serialize;
 
-use sudokooler::config::{DeviceRegistry, SUDOKOO_VID, load_registry};
+use sudokooler::devices::{DeviceRegistry, SUDOKOO_VID, format_hex};
 use sudokooler::hid::list_sudokoo_devices;
-use sudokooler::hid::protocol::{for_protocol, format_hex};
 use sudokooler::runtime::{
     RuntimeConfig, RuntimeControl, RuntimeEvent, run_loop, sleep_interruptible,
 };
@@ -33,10 +30,6 @@ struct Cli {
     /// Sample live sensors and print encoded HID packets to stdout without writing to USB.
     #[arg(long)]
     dry_run: bool,
-
-    /// Path to an override TOML device registry (defaults to built-in profiles).
-    #[arg(long, value_name = "PATH")]
-    config: Option<PathBuf>,
 
     /// Polling interval in milliseconds.
     #[arg(long, default_value_t = 1000)]
@@ -62,8 +55,7 @@ struct DryRunSample<'a> {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    let registry =
-        load_registry(cli.config.as_deref()).context("failed to load Sudokoo device registry")?;
+    let registry = DeviceRegistry::builtin().context("failed to load Sudokoo device registry")?;
 
     if cli.list_devices {
         return cmd_list_devices(&registry, cli.json);
@@ -135,31 +127,31 @@ fn cmd_dry_run(
     control: &RuntimeControl,
     json: bool,
 ) -> Result<()> {
-    let profile = registry
+    let driver = registry
         .first_enabled()
-        .context("no enabled device profiles found in registry")?;
+        .context("no enabled device drivers found in registry")?;
+    let spec = driver.spec();
     let mut sensors = default_provider()?;
-    let protocol = for_protocol(profile.protocol);
     if !json {
         println!(
-            "[dry-run] sensor backend: {} | target profile: {} ({:04X}:{:04X}, protocol: {})",
+            "[dry-run] sensor backend: {} | target device: {} ({:04X}:{:04X}, protocol: {})",
             sensors.backend_name(),
-            profile.name,
-            profile.vid,
-            profile.pid,
-            protocol.name()
+            spec.name,
+            spec.vid,
+            spec.pid,
+            spec.protocol
         );
     }
 
     let mut iterations = 0usize;
     while control.is_running() {
         let telemetry = sensors.read()?;
-        let reports = protocol.encode_telemetry(&telemetry, profile)?;
+        let reports = driver.encode_telemetry(&telemetry, spec.default_temp_unit)?;
         if json {
             let sample = DryRunSample {
                 backend: sensors.backend_name(),
-                profile: &profile.name,
-                protocol: protocol.name(),
+                profile: spec.name,
+                protocol: spec.protocol,
                 telemetry,
                 packets: reports.iter().map(|pkt| format_hex(pkt)).collect(),
             };

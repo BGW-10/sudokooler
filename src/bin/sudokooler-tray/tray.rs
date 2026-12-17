@@ -1,6 +1,6 @@
 //! Native Win32 system tray icon, context menu, and shared runtime integration.
 
-use sudokooler::config::TempUnit;
+use sudokooler::devices::TempUnit;
 use sudokooler::runtime::RuntimeEvent;
 use sudokooler::sensors::Telemetry;
 
@@ -169,7 +169,7 @@ mod win32 {
     };
     use windows::core::PCWSTR;
 
-    use sudokooler::config::{DeviceRegistry, TempUnit};
+    use sudokooler::devices::{DeviceRegistry, TempUnit};
     use sudokooler::runtime::{RuntimeConfig, RuntimeControl, run_loop};
 
     use crate::icon;

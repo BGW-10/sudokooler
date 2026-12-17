@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 
-use crate::config::{DeviceRegistry, TempUnit};
+use crate::devices::{DeviceRegistry, TempUnit};
 use crate::hid::CoolerDevice;
 use crate::sensors::{SensorProvider, Telemetry, default_provider};
 
@@ -146,15 +146,15 @@ pub trait DisplayTransport {
 
 impl DisplayTransport for CoolerDevice {
     fn device_name(&self) -> &str {
-        &self.profile().name
+        self.spec().name
     }
 
     fn vid(&self) -> u16 {
-        self.profile().vid
+        self.spec().vid
     }
 
     fn pid(&self) -> u16 {
-        self.profile().pid
+        self.spec().pid
     }
 
     fn protocol_name(&self) -> &'static str {
@@ -162,7 +162,7 @@ impl DisplayTransport for CoolerDevice {
     }
 
     fn temp_unit(&self) -> TempUnit {
-        self.profile().temp_unit
+        CoolerDevice::temp_unit(self)
     }
 
     fn set_temp_unit(&mut self, unit: TempUnit) {

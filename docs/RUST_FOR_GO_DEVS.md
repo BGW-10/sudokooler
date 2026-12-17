@@ -31,18 +31,17 @@ func loadRegistry(path string) (*DeviceRegistry, error) {
 }
 ```
 
-**Rust** ([`src/config.rs`](../src/config.rs))
+**Rust** ([`src/devices/mod.rs`](../src/devices/mod.rs))
 ```rust
-pub fn load_registry(path: &Path) -> Result<DeviceRegistry> {
-    let raw = fs::read_to_string(path).context("failed to read config")?;
-    let reg: DeviceRegistry = toml::from_str(&raw)?;
-    reg.validate()?;
-    Ok(reg) // No semicolon on the final expression = return value
+pub fn from_drivers(drivers: Vec<&'static dyn DeviceDriver>) -> Result<Self> {
+    let registry = Self { drivers };
+    registry.validate()?;
+    Ok(registry) // No semicolon on the final expression = return value
 }
 ```
 
 - The `?` operator works like Go's `if err != nil { return ..., err }`.
-- You'll also see `Result<Option<CoolerDevice>>` in [`src/hid/mod.rs`](../src/hid/mod.rs):
+- You'll also see `Result<Option<CoolerDevice>>` in [`src/hid.rs`](../src/hid.rs):
   - `Ok(Some(dev))` → USB scan succeeded and found a cooler.
   - `Ok(None)` → USB scan succeeded, no cooler currently plugged in (wait & retry).
   - `Err(err)` → OS/USB error.
@@ -169,7 +168,7 @@ This RAII pattern ensures `OwnedHandle`, `PdhQuery`, `MappedView`, `PciMutexGuar
 - **Macros** always end with `!` and expand at compile time:
   - `println!(...)`, `format!(...)`, `vec![...]`
   - `bail!("...")` (from `anyhow`, equivalent to `return Err(anyhow!("..."))`)
-  - `include_str!("../profiles/default_devices.toml")` (embeds the TOML file into the binary at compile time)
+  - `include_bytes!("../../../assets/sudokooler.ico")` (embeds the `.ico` asset into the binary at compile time)
 - **Attributes (`#[...]`)** attach metadata (like Python decorators or Go build tags):
   - `#[derive(Debug, Clone, Serialize, Deserialize)]` — auto-generates debug printing, cloning, and TOML parsing.
   - `#[cfg(windows)]` / `#[cfg(target_os = "linux")]` — conditional compilation (like `//go:build windows`).

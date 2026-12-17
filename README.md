@@ -9,7 +9,7 @@ A lightweight, open-source, cross-platform (Linux & Windows) daemon written in R
 | Sudokoo SK700V | `0x381C` | `0x0003` | `sk700v` | Verified & Enabled |
 | Other `0x381C` PIDs (`0x0001`, `0x0002`, `0x0004`, `0x0005`) | `0x381C` | `0x0001`–`0x0005` | `sk700v` (tentative) | Disabled / Unverified |
 
-> **Safety guardrail:** `sudokooler` strictly filters USB HID devices by `VID == 0x381C` and `enabled = true` profiles in `profiles/default_devices.toml`. Unverified PIDs remain disabled until captured and tested on physical hardware.
+> **Safety guardrail:** `sudokooler` strictly filters USB HID devices by `VID == 0x381C` and `enabled = true` drivers in `src/devices/`. Unverified PIDs remain disabled until captured and tested on physical hardware.
 
 ## Building & Running
 
@@ -36,7 +36,7 @@ sudokooler --dry-run --count 3 --json
 sudokooler
 
 # Optional flags
-sudokooler --config path/to/devices.toml --interval-ms 1000 --count 0
+sudokooler --interval-ms 1000 --count 0
 ```
 
 ### Windows System Tray (`sudokooler-tray.exe`)
