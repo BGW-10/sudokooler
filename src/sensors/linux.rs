@@ -236,7 +236,7 @@ fn read_proc_stat_totals() -> Result<(u64, u64)> {
         anyhow::bail!("unexpected /proc/stat cpu line format");
     }
 
-    let idle = fields[3].saturating_add(*fields.get(4).unwrap_or(&0));
+    let idle = fields[3].saturating_add(fields.get(4).copied().unwrap_or(0));
     let total: u64 = fields.iter().copied().sum();
     Ok((idle, total))
 }
@@ -249,10 +249,10 @@ fn read_cpu_freq_mhz() -> u16 {
         for entry in entries.flatten() {
             let name = entry.file_name();
             let name_str = name.to_string_lossy();
-            if !name_str.starts_with("cpu")
-                || name_str.len() <= 3
-                || !name_str[3..].chars().all(|c| c.is_ascii_digit())
-            {
+            let Some(cpu_idx) = name_str.strip_prefix("cpu") else {
+                continue;
+            };
+            if cpu_idx.is_empty() || !cpu_idx.bytes().all(|b| b.is_ascii_digit()) {
                 continue;
             }
             let freq_path = entry.path().join("cpufreq/scaling_cur_freq");
@@ -263,7 +263,7 @@ fn read_cpu_freq_mhz() -> u16 {
         }
 
         if count > 0 {
-            return ((sum_khz / count) / 1000).min(u16::MAX as u64) as u16;
+            return (sum_khz / count / 1000).min(u64::from(u16::MAX)) as u16;
         }
     }
 
