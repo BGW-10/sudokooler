@@ -7,9 +7,9 @@ A lightweight, open-source, cross-platform (Linux & Windows) daemon written in R
 | Model | VID | PID | Protocol | Status |
 | --- | --- | --- | --- | --- |
 | Sudokoo SK700V | `0x381C` | `0x0003` | `sk700v` | Verified & Enabled |
-| Other `0x381C` PIDs (`0x0001`, `0x0002`, `0x0004`, `0x0005`) | `0x381C` | `0x0001`–`0x0005` | `sk700v` (tentative) | Disabled / Unverified |
+| Other `0x381C` PIDs (`0x0001`, `0x0002`, `0x0004`, `0x0005`) | `0x381C` | `0x0001`–`0x0005` | — | Omitted / Unverified |
 
-> **Safety guardrail:** `sudokooler` strictly filters USB HID devices by `VID == 0x381C` and `enabled = true` profiles in `profiles/default_devices.toml`. Unverified PIDs remain disabled until captured and tested on physical hardware.
+> **Safety guardrail:** `sudokooler` strictly filters USB HID devices by `VID == 0x381C` and `enabled = true` drivers in `src/devices/`. Unverified PIDs remain disabled until captured and tested on physical hardware.
 
 ## Building & Running
 
@@ -36,7 +36,7 @@ sudokooler --dry-run --count 3 --json
 sudokooler
 
 # Optional flags
-sudokooler --config path/to/devices.toml --interval-ms 1000 --count 0
+sudokooler --interval-ms 1000 --count 0
 ```
 
 ### Windows System Tray (`sudokooler-tray.exe`)
@@ -55,7 +55,7 @@ cargo build --release --bin sudokooler-tray
 
 ### Linux
 - Reads CPU temperature and power directly from `/sys/class/hwmon` (`k10temp`, `zenpower`, `coretemp`, `fam15h_power`) with `/sys/class/powercap/intel-rapl:0/energy_uj` fallback for wattage, `/proc/stat` for CPU usage, and `cpufreq`/`/proc/cpuinfo` for frequency—zero external runtime dependencies.
-- **Debian / Ubuntu (`.deb` package):** Download `sudokooler_<version>_amd64.deb` from [GitHub Releases](https://github.com/BGW-10/sudokooler/releases) (or build it locally with `python3 packaging/bundle_deb.py`) and install it—this automatically installs `sudokooler`, sets up udev rules, and enables the systemd service:
+- **Debian / Ubuntu (`.deb` package):** Download `sudokooler_<version>_amd64.deb` from [GitHub Releases](https://github.com/BGW-10/sudokooler/releases) (or build it locally with `python3 packaging/bundle_linux.py`) and install it—this automatically installs `sudokooler`, sets up udev rules, and enables the systemd service:
   ```bash
   sudo apt install ./sudokooler_*_amd64.deb
   ```
@@ -69,11 +69,9 @@ cargo build --release --bin sudokooler-tray
   ```
 
 ### Windows
-On Windows, `sudokooler` reads CPU usage and effective clock speed natively via **Win32 PDH** (`Processor Information(_Total)`). Because Windows provides no built-in user-mode API for CPU die temperatures or package wattage on desktop CPUs, `sudokooler` supports **two options** for temperature and power telemetry (automatically choosing PawnIO if available, or HWiNFO64 otherwise):
+On Windows, `sudokooler` reads CPU usage and effective clock speed natively via **Win32 PDH** (`Processor Information(_Total)`), and reads CPU die temperature and package wattage via the signed **PawnIO** kernel driver (`AMDFamily17.bin` for AMD Ryzen, `IntelMSR.bin` for Intel) with ~2–4 MB RAM and no background monitoring apps.
 
-#### Option 1: One-Click Installer (Recommended — Tray Icon + PawnIO)
-Ideal if you want `sudokooler` to run standalone (`~2–4 MB` RAM, no HWiNFO64 or 12-hour shared-memory timeout):
-
+#### One-Click Installer (Recommended — Tray Icon + PawnIO)
 1. Download **`sudokooler-setup.exe`** from [GitHub Releases](https://github.com/BGW-10/sudokooler/releases) and double-click it *(if Windows SmartScreen warns on an unsigned release, click **More info** → **Run anyway**)*.
 2. Behind one UAC prompt, the installer:
    - Installs the bundled signed **PawnIO** kernel driver automatically (skipped if already installed).
@@ -84,57 +82,21 @@ Ideal if you want `sudokooler` to run standalone (`~2–4 MB` RAM, no HWiNFO64 o
 **Portable Archive (`sudokooler-windows-x86_64.zip`):**
 Prefer a portable zip without an installer? Download `sudokooler-windows-x86_64.zip` from GitHub Releases (or build it locally with `python packaging/bundle_windows.py`), unzip it anywhere, and run **`sudokooler-tray.exe`** (which includes built-in **Run at Startup** and **Install PawnIO Driver...** options in the tray menu) or **`sudokooler.exe`** directly from a terminal.
 
-**Manual Setup (AMD Ryzen & Intel):**
+**Manual Setup (building from source):**
 1. Install the signed **PawnIO** kernel driver from [pawnio.eu](https://pawnio.eu/).
 2. Download `AMDFamily17.bin` (AMD Ryzen Zen 1–5) or `IntelMSR.bin` (Intel Core/Xeon) from [namazso/PawnIO.Modules releases](https://github.com/namazso/PawnIO.Modules/releases).
 3. Place the `.bin` module in one of the checked locations:
    - `C:\Program Files\PawnIO\modules\`
    - `<exe_dir>\pawnio\`
    - Or set `SUDOKOOLER_PAWNIO_MODULE` to the `.bin` path or directory.
-4. Run `sudokooler.exe` as Administrator (or via a Task Scheduler logon task with **Run with highest privileges** enabled), since Windows requires elevation to open `\\?\GLOBALROOT\Device\PawnIO`.
+4. Run `sudokooler-tray.exe` or `sudokooler.exe` as Administrator (since Windows requires elevation to open `\\?\GLOBALROOT\Device\PawnIO`).
 
-#### Option 2: HWiNFO64 Shared Memory (No PawnIO or Elevation Required)
-Fully supported if you already run **HWiNFO64** or prefer not to install PawnIO or run `sudokooler` elevated:
-1. Install and launch **HWiNFO64** in **Sensors-only** mode.
-2. Open **Settings** (gear icon) → **General / User Interface**, and enable **Shared Memory Support**.
-   - *(Optional)* Enable **Auto Start** and **Minimize Sensors on Startup** (or **Minimize Main Window**) so HWiNFO stays in the system tray.
-3. Run `sudokooler.exe` normally (no Administrator elevation required):
-   ```powershell
-   .\target\release\sudokooler.exe --dry-run --count 3
-   .\target\release\sudokooler.exe
-   ```
-   When PawnIO is absent, `sudokooler` automatically connects to `Global\HWiNFO_SENS_SM2` for CPU temperature (`CPU (Tctl/Tdie)` / `CPU Package`) and package wattage (`CPU Package Power` / `CPU PPT`).
-4. **Note:** HWiNFO64 **Free** automatically disables Shared Memory Support after **12 hours** per session (HWiNFO Pro removes this limit).
-
-> **Without PawnIO or HWiNFO64:** `sudokooler` still runs cleanly using Win32 PDH for live CPU usage and frequency, reporting `0.0°C` / `0W` for temperature and power.
-
-## Python Protocol Prototype
-
-A cleaned-up, standalone PEP 723 script ([python/sk700v_prototype.py](python/sk700v_prototype.py)) is included as a self-contained SK700V protocol reference and USB diagnostic tool. It requires no manual virtualenv setup when run with [`uv`](https://docs.astral.sh/uv/):
-
-```bash
-# Verify byte-for-byte parity with captured SK700V USB HID frames (also works with plain python3)
-uv run python/sk700v_prototype.py --self-test
-
-# Enumerate connected 0x381C HID interfaces
-uv run python/sk700v_prototype.py --list
-
-# Print encoded 64-byte sample packets without writing to USB
-uv run python/sk700v_prototype.py --dry-run --count 3
-
-# Decode a captured SK700V telemetry frame
-uv run python/sk700v_prototype.py --decode 106801090d010200281900423c00001013a10516
-
-# Send live sample frames to the SK700V (Ctrl+C sends Display OFF on exit)
-uv run python/sk700v_prototype.py --send
-uv run python/sk700v_prototype.py --off
-```
+> **Without PawnIO or elevation:** `sudokooler` still runs cleanly using Win32 PDH for live CPU usage and frequency, reporting `0.0°C` / `0W` for temperature and power.
 
 ## Documentation
 
 - [Architecture Guide](docs/ARCHITECTURE.md) — data flow, module map, safety guardrails, and Go-to-Rust quick reference
 - [Adding a Protocol or Sensor Backend](docs/ADDING_A_PROTOCOL.md) — step-by-step expansion guide
-- [Rust for Go & Python Developers](docs/RUST_FOR_GO_DEVS.md) — walkthrough of the Rust syntax and idioms used in this repo
 
 ## AI Assistance Disclosure
 

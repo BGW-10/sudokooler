@@ -6,12 +6,12 @@
 
 ```text
 +-----------------------+     Telemetry     +-----------------------+     Vec<Vec<u8>>     +----------------+
-|  SensorProvider       | ----------------> |  DisplayProtocol      | -----------------> |  CoolerDevice  |
-|  (src/sensors/)       |                   |  (src/hid/protocol/)  |                    |  (src/hid/)    |
+|  SensorProvider       | ----------------> |  DeviceDriver         | -----------------> |  CoolerDevice  |
+|  (src/sensors/)       |                   |  (src/devices/)       |                    |  (src/hid.rs)  |
 +-----------------------+                   +-----------------------+                    +----------------+
-  Windows:                                    Factory: for_protocol()                      hidapi write()
-   1. WindowsPawnIoSensors (primary)           - Sk700vProtocol                             VID == 0x381C
-   2. WindowsHwinfoSensors (fallback)          - <future models>                            enabled PID only
+  Windows:                                    Registry: BUILTIN_DRIVERS                    hidapi write()
+   - WindowsSensors (PawnIO + Win32 PDH)       - Sk700vDriver                               VID == 0x381C
+                                               - <future models>                            enabled PID only
   Linux:
    - LinuxSensors (/sys + /proc)
 ```
@@ -20,27 +20,25 @@
 
 | Path | Responsibility |
 | --- | --- |
-| `src/main.rs` | `clap` CLI (`--list-devices`, `--dry-run`, `--config`, `--interval-ms`, `--count`), interruptible 1 Hz polling loop, `Ctrl+C` shutdown |
-| `src/config.rs` | TOML `DeviceRegistry` / `DeviceProfile` loader (embedded `profiles/default_devices.toml` + `--config` override) and USB safety validator |
-| `src/hid/mod.rs` | `hidapi` interface enumeration (`list_sudokoo_devices`) and `CoolerDevice` lifecycle (`open_first`, `send_init`, `send_telemetry`, `send_shutdown`) |
-| `src/hid/protocol/mod.rs` | `DisplayProtocol` trait, `for_protocol()` factory, and shared framing helpers (`pad_report`, `decode_hex_packet`, `format_hex`) |
-| `src/hid/protocol/sk700v.rs` | `Sk700vProtocol` encoder, checksum calculator (`compute_checksum`), profile validation, and byte-for-byte capture unit tests |
+| `src/lib.rs` | Library crate root re-exporting `devices`, `hid`, `runtime`, and `sensors` |
+| `src/main.rs` | `clap` CLI (`--list-devices`, `--dry-run`, `--json`, `--interval-ms`, `--count`), `Ctrl+C` shutdown |
+| `src/bin/sudokooler-tray/` | Native Win32 system tray companion (`tray`, `state`, `icon`, `settings`, `startup`, `winutil`) |
+| `src/runtime.rs` | Shared reconnect-aware polling loop, `RuntimeControl` (stop, pause/resume, live unit override), and `RuntimeEvent` stream |
+| `src/devices/mod.rs` | `DeviceRegistry`, `DeviceSpec`, `DeviceDriver` trait, `BUILTIN_DRIVERS`, and USB safety validator |
+| `src/devices/sk700v.rs` | `Sk700vDriver` hardware spec, init/shutdown frames, checksum calculator, and byte-for-byte capture unit tests |
+| `src/hid.rs` | `hidapi` interface enumeration (`list_sudokoo_devices`) and `CoolerDevice` lifecycle (`open_first`, `send_init`, `send_telemetry`, `send_shutdown`) |
 | `src/sensors/mod.rs` | `Telemetry` data contract, `SensorProvider` trait, and `default_provider()` OS factory |
-| `src/sensors/windows_pdh.rs` | Shared Win32 PDH counter wrapper (`PdhCpuCounters`) and RAII `OwnedHandle` |
-| `src/sensors/windows_pawnio.rs` | Standalone Windows AMD Ryzen provider (`WindowsPawnIoSensors`) via `\\?\GLOBALROOT\Device\PawnIO` + `AMDFamily17.bin` |
-| `src/sensors/windows_hwinfo.rs` | Fallback Windows provider (`WindowsHwinfoSensors`) reading `Global\HWiNFO_SENS_SM2` shared memory |
+| `src/sensors/windows.rs` | Standalone Windows provider (`WindowsSensors`) using Win32 PDH + PawnIO (`AMDFamily17.bin` / `IntelMSR.bin`) |
 | `src/sensors/linux.rs` | Zero-dependency Linux provider (`LinuxSensors`) reading `/sys/class/hwmon`, `powercap`, `/proc/stat`, and `cpufreq` |
-| `profiles/default_devices.toml` | Verified allowlisted cooler profiles |
-| `python/sk700v_prototype.py` | Standalone PEP 723 (`uv run`) SK700V reference implementation and diagnostic/decoder CLI |
 
 ## Core Design Principles
 
-1. **Dual Trait + Factory Abstractions:**
-   - **Sensors (`SensorProvider` + `default_provider()`):** Each platform backend owns OS handles and polling state (`PDH_HQUERY`, PawnIO `HANDLE`, `/proc/stat` tick counters). On Windows, `default_provider()` tries `WindowsPawnIoSensors::try_new()` and falls back automatically to `WindowsHwinfoSensors`.
-   - **Protocols (`DisplayProtocol` + `for_protocol()`):** Each cooler protocol validates its `DeviceProfile` and encodes a `Telemetry` sample into `Vec<Vec<u8>>` HID reports. Returning a `Vec` of reports allows single-frame segmented displays (`SK700V`) and future multi-packet LCD transfers to share one interface.
+1. **Dual Trait + Registry Abstractions:**
+   - **Sensors (`SensorProvider` + `default_provider()`):** Each platform backend owns OS handles and polling state (`PDH_HQUERY`, PawnIO `HANDLE`, `/proc/stat` tick counters). On Windows, `WindowsSensors::new()` opens Win32 PDH and PawnIO (`AMDFamily17.bin` / `IntelMSR.bin`), degrading to PDH-only if PawnIO is unavailable.
+   - **Devices (`DeviceDriver` + `BUILTIN_DRIVERS`):** Each cooler model owns its `DeviceSpec`, init/shutdown packets, and `encode_telemetry()` implementation in one self-contained module. Returning `Vec<Vec<u8>>` allows single-frame segmented displays (`SK700V`) and future multi-packet LCD transfers to share one interface.
 2. **Hardware Safety Allowlisting:**
-   - `DeviceRegistry::validate()` rejects any profile whose `vid != 0x381C` or whose hex control frames fail validation.
-   - `CoolerDevice::open_first()` only opens devices matching `VID == 0x381C` and an `enabled = true` profile.
+   - `DeviceRegistry::validate()` rejects any driver whose `vid != 0x381C` or whose control frames fail validation.
+   - `CoolerDevice::open_first()` only opens devices matching `VID == 0x381C` and an `enabled = true` driver.
 3. **Synchronous & Reconnect-Safe:**
    - No `tokio` or async runtime—just a 1 Hz blocking loop with `sleep_interruptible` (100 ms granularity for fast `Ctrl+C` exit).
    - USB write failures drop `CoolerDevice` (closing the OS handle via RAII `Drop`) and retry every 2 seconds without panicking.
@@ -49,8 +47,8 @@
 
 | Go Concept | Rust Equivalent in `sudokooler` |
 | --- | --- |
-| Interface + constructor | `trait SensorProvider` / `trait DisplayProtocol` + `Box<dyn ...>` factory |
+| Interface + constructor | `trait SensorProvider` / `trait DeviceDriver` + `Box<dyn SensorProvider>` / `BUILTIN_DRIVERS` |
 | `(T, error)` + `if err != nil` | `anyhow::Result<T>` + `?` propagation |
 | `defer handle.Close()` | `impl Drop for OwnedHandle` / `PdhQuery` / `HidDevice` (RAII) |
-| Read-only pointer / slice arg | Borrowed reference (`&DeviceProfile`, `&[u8]`) |
+| Read-only pointer / slice arg | Borrowed reference (`&DeviceSpec`, `&[u8]`) |
 | `atomic.Bool` + signal channel | `Arc<AtomicBool>` shared with `ctrlc::set_handler` |

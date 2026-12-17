@@ -47,12 +47,14 @@ def parse_args() -> argparse.Namespace:
 
 
 def read_cargo_version(repo_root: Path) -> str:
+    """Return the crate version from Cargo.toml, defaulting to 0.1.0."""
     cargo_toml = (repo_root / "Cargo.toml").read_text(encoding="utf-8")
     match = re.search(r'(?m)^version\s*=\s*"([^"]+)"', cargo_toml)
     return match.group(1) if match else "0.1.0"
 
 
 def find_iscc() -> str | None:
+    """Locate Inno Setup's ISCC.exe on PATH or at its default install location."""
     which = shutil.which("iscc")
     if which:
         return which
@@ -64,6 +66,7 @@ def find_iscc() -> str | None:
 def compile_installer(
     iss_path: Path, app_version: str, stage_dir: Path, out_dir: Path, *, require: bool
 ) -> Path | None:
+    """Compile the Inno Setup installer from staged files, optionally failing if ISCC is missing."""
     iscc = find_iscc()
     if not iscc:
         if require:
@@ -90,6 +93,7 @@ def compile_installer(
 
 
 def validate_iss_offline(repo_root: Path) -> None:
+    """Validate packaging/sudokooler.iss offline using empty placeholder binaries."""
     iss_path = repo_root / "packaging" / "sudokooler.iss"
     with tempfile.TemporaryDirectory(prefix="sudokooler-iss-") as tmp:
         tmp_path = Path(tmp)
@@ -116,6 +120,7 @@ def validate_iss_offline(repo_root: Path) -> None:
 
 
 def github_headers() -> dict[str, str]:
+    """Build GitHub API request headers, including GITHUB_TOKEN when available."""
     headers = {"User-Agent": "sudokooler-release-bundler"}
     token = os.environ.get("GITHUB_TOKEN")
     if token:
@@ -124,6 +129,7 @@ def github_headers() -> dict[str, str]:
 
 
 def get_release_asset(repo: str, pattern: str) -> tuple[str, str, str]:
+    """Return (tag_name, asset_name, download_url) for the first matching latest-release asset."""
     url = f"https://api.github.com/repos/{repo}/releases/latest"
     req = urllib.request.Request(url, headers=github_headers())
     with urllib.request.urlopen(req, timeout=30) as resp:
@@ -138,12 +144,14 @@ def get_release_asset(repo: str, pattern: str) -> tuple[str, str, str]:
 
 
 def download_file(url: str, dst: Path) -> None:
+    """Stream a remote file to `dst`."""
     req = urllib.request.Request(url, headers=github_headers())
     with urllib.request.urlopen(req, timeout=60) as resp, dst.open("wb") as out:
         shutil.copyfileobj(resp, out)
 
 
 def write_zip(stage_dir: Path, zip_path: Path) -> None:
+    """Archive all staged files under a top-level `BUNDLE_NAME/` directory."""
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for file_path in sorted(stage_dir.rglob("*")):
             if file_path.is_file():

@@ -81,64 +81,18 @@ begin
 end;
 
 procedure DeleteStartupTask();
+var
+  TrayExe: String;
 begin
+  TrayExe := ExpandConstant('{app}\sudokooler-tray.exe');
+  if FileExists(TrayExe) then
+    RunHidden(TrayExe, '--uninstall-startup');
   RunHidden('schtasks.exe', '/Delete /TN sudokooler /F');
 end;
 
-function EscapeXml(const Value: String): String;
+procedure RegisterStartupTask();
 begin
-  Result := Value;
-  StringChangeEx(Result, '&', '&amp;', True);
-  StringChangeEx(Result, '<', '&lt;', True);
-  StringChangeEx(Result, '>', '&gt;', True);
-  StringChangeEx(Result, '"', '&quot;', True);
-  StringChangeEx(Result, '''', '&apos;', True);
-end;
-
-procedure RegisterStartupTask(const ExePath, WorkDir: String);
-var
-  XmlPath: String;
-  Xml: String;
-begin
-  Xml :=
-    '<?xml version="1.0" encoding="UTF-8"?>' + #13#10 +
-    '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">' + #13#10 +
-    '  <Triggers>' + #13#10 +
-    '    <LogonTrigger><Enabled>true</Enabled></LogonTrigger>' + #13#10 +
-    '  </Triggers>' + #13#10 +
-    '  <Principals>' + #13#10 +
-    '    <Principal id="Author">' + #13#10 +
-    '      <LogonType>InteractiveToken</LogonType>' + #13#10 +
-    '      <RunLevel>HighestAvailable</RunLevel>' + #13#10 +
-    '    </Principal>' + #13#10 +
-    '  </Principals>' + #13#10 +
-    '  <Settings>' + #13#10 +
-    '    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>' + #13#10 +
-    '    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>' + #13#10 +
-    '    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>' + #13#10 +
-    '    <AllowHardTerminate>true</AllowHardTerminate>' + #13#10 +
-    '    <StartWhenAvailable>true</StartWhenAvailable>' + #13#10 +
-    '    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>' + #13#10 +
-    '    <AllowStartOnDemand>true</AllowStartOnDemand>' + #13#10 +
-    '    <Enabled>true</Enabled>' + #13#10 +
-    '    <Hidden>false</Hidden>' + #13#10 +
-    '    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>' + #13#10 +
-    '    <Priority>7</Priority>' + #13#10 +
-    '  </Settings>' + #13#10 +
-    '  <Actions Context="Author">' + #13#10 +
-    '    <Exec>' + #13#10 +
-    '      <Command>' + EscapeXml(ExePath) + '</Command>' + #13#10 +
-    '      <WorkingDirectory>' + EscapeXml(WorkDir) + '</WorkingDirectory>' + #13#10 +
-    '    </Exec>' + #13#10 +
-    '  </Actions>' + #13#10 +
-    '</Task>' + #13#10;
-
-  XmlPath := ExpandConstant('{tmp}\sudokooler-task.xml');
-  if SaveStringToFile(XmlPath, Xml, False) then
-  begin
-    RunHidden('schtasks.exe', '/Create /TN sudokooler /XML "' + XmlPath + '" /F');
-    DeleteFile(XmlPath);
-  end;
+  RunHidden(ExpandConstant('{app}\sudokooler-tray.exe'), '--install-startup');
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -153,7 +107,7 @@ begin
   begin
     DeleteStartupTask();
     if WizardIsTaskSelected('startup') then
-      RegisterStartupTask(ExpandConstant('{app}\sudokooler-tray.exe'), ExpandConstant('{app}'));
+      RegisterStartupTask();
   end;
 end;
 

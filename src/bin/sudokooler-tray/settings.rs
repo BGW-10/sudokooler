@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use sudokooler::config::TempUnit;
+use sudokooler::devices::TempUnit;
 
 /// User preferences persisted to `%APPDATA%\sudokooler\settings.toml`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,10 +39,11 @@ pub fn settings_path() -> Option<PathBuf> {
 
 /// Loads `TraySettings` from `path`, returning defaults if missing or unreadable.
 pub fn load_from(path: &Path) -> TraySettings {
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|raw| toml::from_str::<TraySettings>(&raw).ok())
-        .unwrap_or_default()
+    let Ok(raw) = fs::read_to_string(path) else {
+        return TraySettings::default();
+    };
+
+    toml::from_str::<TraySettings>(&raw).unwrap_or_default()
 }
 
 /// Saves `settings` to `path`, creating parent directories as needed.
@@ -59,7 +60,10 @@ pub fn save_to(path: &Path, settings: &TraySettings) -> Result<()> {
 
 /// Loads `TraySettings` from the default user-config path.
 pub fn load() -> TraySettings {
-    settings_path().map_or_else(TraySettings::default, |p| load_from(&p))
+    match settings_path() {
+        Some(path) => load_from(&path),
+        None => TraySettings::default(),
+    }
 }
 
 /// Saves `TraySettings` to the default user-config path.

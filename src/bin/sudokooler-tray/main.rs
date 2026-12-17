@@ -9,9 +9,12 @@ mod settings;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod startup;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod state;
+#[cfg(windows)]
 mod tray;
+#[cfg(windows)]
+mod winutil;
 
-use std::path::PathBuf;
 #[cfg(windows)]
 use std::time::Duration;
 
@@ -25,10 +28,6 @@ use clap::Parser;
     about = "Native Windows system tray companion for Sudokoo CPU coolers"
 )]
 struct TrayCli {
-    /// Path to an override TOML device registry (defaults to built-in profiles).
-    #[arg(long, value_name = "PATH")]
-    config: Option<PathBuf>,
-
     /// Polling interval in milliseconds.
     #[arg(long, default_value_t = 1000)]
     interval_ms: u64,
@@ -36,6 +35,14 @@ struct TrayCli {
     /// Wait briefly for a previous instance to exit before acquiring the single-instance lock.
     #[arg(long, hide = true)]
     replace: bool,
+
+    /// Register the Windows logon Scheduled Task for this executable and exit (used by the installer).
+    #[arg(long, hide = true, conflicts_with = "uninstall_startup")]
+    install_startup: bool,
+
+    /// Remove the Windows logon Scheduled Task and exit (used by the installer/uninstaller).
+    #[arg(long, hide = true, conflicts_with = "install_startup")]
+    uninstall_startup: bool,
 }
 
 fn main() -> Result<()> {
@@ -44,10 +51,16 @@ fn main() -> Result<()> {
     #[cfg(windows)]
     {
         use anyhow::Context;
-        use sudokooler::config::load_registry;
+        use sudokooler::devices::DeviceRegistry;
 
-        let registry = load_registry(cli.config.as_deref())
-            .context("failed to load Sudokoo device registry")?;
+        if cli.install_startup || cli.uninstall_startup {
+            let exe =
+                std::env::current_exe().context("cannot determine current executable path")?;
+            return startup::set_startup_enabled(cli.install_startup, &exe);
+        }
+
+        let registry =
+            DeviceRegistry::builtin().context("failed to load Sudokoo device registry")?;
         let interval = Duration::from_millis(cli.interval_ms.max(100));
         let initial_settings = settings::load();
         tray::run_tray(registry, interval, initial_settings, cli.replace)

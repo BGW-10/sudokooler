@@ -1,4 +1,4 @@
-# Adding a New Cooler Protocol or Sensor Backend
+# Adding a New Cooler Device or Sensor Backend
 
 This guide walks through adding support for a new Sudokoo USB HID cooler model (or adding a new CPU telemetry backend).
 
@@ -16,43 +16,49 @@ Confirm `VID == 0x381C` and note the `PID`, `iface`, `usage_page`, and `usage`.
 ### 2. Capture & Compare Packets
 Capture USB traffic (for example with Wireshark + USBPcap on Windows or `usbmon` on Linux) while the vendor app turns the display ON, updates telemetry, and turns the display OFF.
 
-- **If the cooler uses the exact SK700V packet format** (`10 68 01 09 ... 16`, 64 bytes):
-  You do **not** need a new Rust protocol module. Simply add a `[[devices]]` entry in [profiles/default_devices.toml](../profiles/default_devices.toml) with `protocol = "sk700v"` and the new `pid`, `usage_page` / `interface_number` (if multi-interface), and `power_bar_max_w`.
-- **If the cooler uses a different packet format**, follow Steps 3–6 below.
-
-### 3. Add a Protocol Module (`src/hid/protocol/<model>.rs`)
-Create a new file implementing [`DisplayProtocol`](../src/hid/protocol/mod.rs):
+### 3. Add a Device Driver (`src/devices/<model>.rs`)
+Each cooler model lives in its own self-contained file under `src/devices/` (or a folder `src/devices/<model>/mod.rs` if a complex LCD cooler needs multiple helper files) and implements [`DeviceDriver`](../src/devices/mod.rs):
 
 ```rust
-use anyhow::{Result, bail};
+use anyhow::Result;
 
-use crate::config::DeviceProfile;
 use crate::sensors::Telemetry;
 
-use super::DisplayProtocol;
+use super::{DeviceDriver, DeviceSpec, SUDOKOO_VID, TempUnit, pad_report};
 
-pub struct MyCoolerProtocol;
+pub const SPEC: DeviceSpec = DeviceSpec {
+    name: "Sudokoo MyCooler",
+    protocol: "mycooler",
+    vid: SUDOKOO_VID,
+    pid: 0x0000, // Replace with captured PID
+    enabled: false, // Keep false until verified on physical hardware!
+    verified: false,
+    report_id: 0x10,
+    report_length: 64,
+    power_bar_max_w: 160,
+    default_temp_unit: TempUnit::C,
+    usage_page: None,
+    interface_number: None,
+};
 
-impl DisplayProtocol for MyCoolerProtocol {
-    fn name(&self) -> &'static str {
-        "mycooler"
+pub struct MyCoolerDriver;
+
+impl DeviceDriver for MyCoolerDriver {
+    fn spec(&self) -> &'static DeviceSpec {
+        &SPEC
     }
 
-    fn validate_profile(&self, profile: &DeviceProfile) -> Result<()> {
-        if profile.report_length != 64 {
-            bail!("invalid profile '{}': expected 64-byte reports", profile.name);
-        }
-        Ok(())
+    fn init_reports(&self) -> Result<Vec<Vec<u8>>> {
+        Ok(vec![pad_report(&[/* init bytes */], SPEC.report_length)?])
     }
 
-    fn encode_telemetry(
-        &self,
-        telemetry: &Telemetry,
-        profile: &DeviceProfile,
-    ) -> Result<Vec<Vec<u8>>> {
-        self.validate_profile(profile)?;
-        let mut pkt = vec![0u8; profile.report_length];
-        pkt[0] = profile.report_id;
+    fn shutdown_reports(&self) -> Result<Vec<Vec<u8>>> {
+        Ok(vec![pad_report(&[/* shutdown bytes */], SPEC.report_length)?])
+    }
+
+    fn encode_telemetry(&self, telemetry: &Telemetry, unit: TempUnit) -> Result<Vec<Vec<u8>>> {
+        let mut pkt = vec![0u8; SPEC.report_length];
+        pkt[0] = SPEC.report_id;
         // Fill protocol-specific payload + checksum bytes...
         // Multi-packet protocols (e.g., LCD frames) can push multiple Vec<u8> chunks here.
         Ok(vec![pkt])
@@ -60,48 +66,30 @@ impl DisplayProtocol for MyCoolerProtocol {
 }
 ```
 
-### 4. Register the Variant in `ProtocolKind` and `for_protocol()`
-1. Export the new module in [src/hid/protocol/mod.rs](../src/hid/protocol/mod.rs):
+Add unit tests in `src/devices/<model>.rs` asserting **byte-for-byte parity** against real captured packets (init, telemetry in °C/°F, shutdown, and edge values).
+
+### 4. Register the Driver in `src/devices/mod.rs`
+1. Export the new module:
    ```rust
    pub mod mycooler;
    pub mod sk700v;
    ```
-2. Add the enum variant in [src/config.rs](../src/config.rs):
+2. Add `&mycooler::MyCoolerDriver` to `BUILTIN_DRIVERS`:
    ```rust
-   #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-   #[serde(rename_all = "lowercase")]
-   pub enum ProtocolKind {
-       Sk700v,
-       Mycooler,
-   }
+   static BUILTIN_DRIVERS: &[&'static dyn DeviceDriver] = &[
+       &sk700v::Sk700vDriver,
+       &mycooler::MyCoolerDriver,
+   ];
    ```
-3. Wire it into `for_protocol()` in [src/hid/protocol/mod.rs](../src/hid/protocol/mod.rs):
-   ```rust
-   pub fn for_protocol(kind: ProtocolKind) -> Box<dyn DisplayProtocol> {
-       match kind {
-           ProtocolKind::Sk700v => Box::new(sk700v::Sk700vProtocol),
-           ProtocolKind::Mycooler => Box::new(mycooler::MyCoolerProtocol),
-       }
-   }
-   ```
-   Rust enforces exhaustive matching—once `ProtocolKind::Mycooler` is added, the compiler verifies both `for_protocol()` and every call site handle it. `DeviceRegistry::validate()`, `CoolerDevice`, and `--dry-run` all dispatch through `for_protocol()`, so no changes to `src/main.rs` or `src/hid/mod.rs` are needed.
+   `DeviceRegistry::validate()`, `CoolerDevice`, `sudokooler-tray`, and `--dry-run` all dispatch through `DeviceDriver`, so no changes to `src/main.rs` or `src/hid.rs` are needed.
 
-### 5. Add the Device Profile & Unit Tests
-1. Add a `[[devices]]` entry to [profiles/default_devices.toml](../profiles/default_devices.toml) (or test first with `--config path/to/test.toml`).
-2. Add unit tests inside `src/hid/protocol/<model>.rs` asserting **byte-for-byte parity** against real captured packets (including init/shutdown packets and edge values).
-
-### 6. Verify Before Enabling Globally
+### 5. Verify Before Enabling
 ```bash
-# 1. Run unit tests and doc checks
-cargo test
-cargo check --all-targets
-
-# 2. Verify packet output safely without writing to USB
-cargo run -- --config path/to/test.toml --dry-run --count 3
-
-# 3. Test live on physical hardware
-cargo run -- --config path/to/test.toml --count 5
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test --all-targets
 ```
+Once verified with real hardware captures, set `enabled: true` and `verified: true` in `SPEC`.
 
 ---
 

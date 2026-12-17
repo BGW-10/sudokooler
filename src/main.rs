@@ -1,19 +1,16 @@
 //! CLI entrypoint and 1 Hz display-polling daemon for Sudokoo USB HID CPU coolers.
 //!
-//! Coordinates configuration loading ([`config`]), platform CPU telemetry
-//! ([`sensors`]), packet encoding ([`hid::protocol`]), and safe reconnect-aware USB
-//! HID transport ([`hid`]).
+//! Coordinates built-in device drivers ([`sudokooler::devices`]), platform CPU telemetry
+//! ([`sudokooler::sensors`]), and safe reconnect-aware USB HID transport ([`sudokooler::hid`]).
 
-use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::Parser;
 use serde::Serialize;
 
-use sudokooler::config::{DeviceRegistry, SUDOKOO_VID, load_registry};
+use sudokooler::devices::{DeviceRegistry, SUDOKOO_VID, format_hex};
 use sudokooler::hid::list_sudokoo_devices;
-use sudokooler::hid::protocol::{for_protocol, format_hex};
 use sudokooler::runtime::{
     RuntimeConfig, RuntimeControl, RuntimeEvent, run_loop, sleep_interruptible,
 };
@@ -34,10 +31,6 @@ struct Cli {
     #[arg(long)]
     dry_run: bool,
 
-    /// Path to an override TOML device registry (defaults to built-in profiles).
-    #[arg(long, value_name = "PATH")]
-    config: Option<PathBuf>,
-
     /// Polling interval in milliseconds.
     #[arg(long, default_value_t = 1000)]
     interval_ms: u64,
@@ -51,6 +44,7 @@ struct Cli {
     json: bool,
 }
 
+/// Single NDJSON line emitted by `--dry-run --json`.
 #[derive(Serialize)]
 struct DryRunSample<'a> {
     backend: &'a str,
@@ -62,8 +56,7 @@ struct DryRunSample<'a> {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    let registry =
-        load_registry(cli.config.as_deref()).context("failed to load Sudokoo device registry")?;
+    let registry = DeviceRegistry::builtin().context("failed to load Sudokoo device registry")?;
 
     if cli.list_devices {
         return cmd_list_devices(&registry, cli.json);
@@ -85,7 +78,7 @@ fn main() -> Result<()> {
     cmd_run_daemon(&registry, interval, cli.count, &control)
 }
 
-/// Prints every connected Sudokoo (`VID == 0x381C`) HID interface and its matching profile status.
+/// Prints every connected Sudokoo (`VID == 0x381C`) HID interface and its matching driver status.
 fn cmd_list_devices(registry: &DeviceRegistry, json: bool) -> Result<()> {
     let devices = list_sudokoo_devices(registry)?;
     if json {
@@ -101,8 +94,9 @@ fn cmd_list_devices(registry: &DeviceRegistry, json: bool) -> Result<()> {
         "Detected {} Sudokoo HID interface(s) (VID 0x{SUDOKOO_VID:04X}):",
         devices.len()
     );
+
     for (idx, dev) in devices.iter().enumerate() {
-        let profile_status = match (&dev.matched_profile, dev.enabled) {
+        let driver_status = match (&dev.matched_profile, dev.enabled) {
             (Some(name), true) => format!("matched: {name} [enabled]"),
             (Some(name), false) => format!("matched: {name} [disabled / unverified]"),
             (None, _) => "unrecognized PID".to_string(),
@@ -113,7 +107,7 @@ fn cmd_list_devices(registry: &DeviceRegistry, json: bool) -> Result<()> {
             format!(" mfg='{}'", dev.manufacturer)
         };
         println!(
-            "  [{idx}] {:04X}:{:04X} iface={} usage_page=0x{:04X} usage=0x{:04X}{} product='{}' ({profile_status})\n       path={}",
+            "  [{idx}] {:04X}:{:04X} iface={} usage_page=0x{:04X} usage=0x{:04X}{} product='{}' ({driver_status})\n       path={}",
             dev.vid,
             dev.pid,
             dev.interface_number,
@@ -135,31 +129,32 @@ fn cmd_dry_run(
     control: &RuntimeControl,
     json: bool,
 ) -> Result<()> {
-    let profile = registry
+    let driver = registry
         .first_enabled()
-        .context("no enabled device profiles found in registry")?;
+        .context("no enabled device drivers found in registry")?;
+    let spec = driver.spec();
     let mut sensors = default_provider()?;
-    let protocol = for_protocol(profile.protocol);
+
     if !json {
         println!(
-            "[dry-run] sensor backend: {} | target profile: {} ({:04X}:{:04X}, protocol: {})",
+            "[dry-run] sensor backend: {} | target device: {} ({:04X}:{:04X}, protocol: {})",
             sensors.backend_name(),
-            profile.name,
-            profile.vid,
-            profile.pid,
-            protocol.name()
+            spec.name,
+            spec.vid,
+            spec.pid,
+            spec.protocol
         );
     }
 
     let mut iterations = 0usize;
     while control.is_running() {
         let telemetry = sensors.read()?;
-        let reports = protocol.encode_telemetry(&telemetry, profile)?;
+        let reports = driver.encode_telemetry(&telemetry, spec.default_temp_unit)?;
         if json {
             let sample = DryRunSample {
                 backend: sensors.backend_name(),
-                profile: &profile.name,
-                protocol: protocol.name(),
+                profile: spec.name,
+                protocol: spec.protocol,
                 telemetry,
                 packets: reports.iter().map(|pkt| format_hex(pkt)).collect(),
             };
