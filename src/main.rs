@@ -5,16 +5,17 @@
 //! HID transport ([`hid`]).
 
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::Parser;
 
 use sudokooler::config::{DeviceRegistry, SUDOKOO_VID, load_registry};
+use sudokooler::hid::list_sudokoo_devices;
 use sudokooler::hid::protocol::{for_protocol, format_hex};
-use sudokooler::hid::{CoolerDevice, list_sudokoo_devices};
+use sudokooler::runtime::{
+    RuntimeConfig, RuntimeControl, RuntimeEvent, run_loop, sleep_interruptible,
+};
 use sudokooler::sensors::default_provider;
 
 #[derive(Debug, Parser)]
@@ -54,22 +55,20 @@ fn main() -> Result<()> {
         return cmd_list_devices(&registry);
     }
 
-    // Go note: `Arc<AtomicBool>` is an atomic reference-counted flag shared safely
-    // between the main loop and the OS signal callback thread without a mutex.
-    let running = Arc::new(AtomicBool::new(true));
-    let signal_flag = Arc::clone(&running);
+    let control = RuntimeControl::new();
+    let signal_control = control.clone();
     ctrlc::set_handler(move || {
-        signal_flag.store(false, Ordering::SeqCst);
+        signal_control.stop();
     })
     .context("failed to install Ctrl+C signal handler")?;
 
     let interval = Duration::from_millis(cli.interval_ms.max(100));
 
     if cli.dry_run {
-        return cmd_dry_run(&registry, interval, cli.count, &running);
+        return cmd_dry_run(&registry, interval, cli.count, &control);
     }
 
-    cmd_run_daemon(&registry, interval, cli.count, &running)
+    cmd_run_daemon(&registry, interval, cli.count, &control)
 }
 
 /// Prints every connected Sudokoo (`VID == 0x381C`) HID interface and its matching profile status.
@@ -115,7 +114,7 @@ fn cmd_dry_run(
     registry: &DeviceRegistry,
     interval: Duration,
     max_count: usize,
-    running: &AtomicBool,
+    control: &RuntimeControl,
 ) -> Result<()> {
     let profile = registry
         .first_enabled()
@@ -132,7 +131,7 @@ fn cmd_dry_run(
     );
 
     let mut iterations = 0usize;
-    while running.load(Ordering::SeqCst) {
+    while control.is_running() {
         let telemetry = sensors.read()?;
         let reports = protocol.encode_telemetry(&telemetry, profile)?;
         for (idx, packet) in reports.iter().enumerate() {
@@ -155,103 +154,56 @@ fn cmd_dry_run(
         if max_count > 0 && iterations >= max_count {
             break;
         }
-        sleep_interruptible(interval, running);
+        sleep_interruptible(interval, control);
     }
 
     Ok(())
 }
 
 /// Connects to an allowlisted Sudokoo device and streams telemetry at `interval` until stopped.
-///
-/// Any USB I/O failure drops `active_device` (closing the stale OS handle via RAII) and
-/// retries after a 2-second backoff instead of panicking.
 fn cmd_run_daemon(
     registry: &DeviceRegistry,
     interval: Duration,
     max_count: usize,
-    running: &AtomicBool,
+    control: &RuntimeControl,
 ) -> Result<()> {
-    let mut sensors = default_provider()?;
-    println!("[daemon] sensor backend: {}", sensors.backend_name());
+    let config = RuntimeConfig {
+        interval,
+        max_count,
+        reconnect_backoff: Duration::from_secs(2),
+    };
 
-    let mut active_device: Option<CoolerDevice> = None;
-    let mut waiting_logged = false;
-    let mut iterations = 0usize;
-
-    while running.load(Ordering::SeqCst) {
-        if active_device.is_none() {
-            match CoolerDevice::open_first(registry) {
-                Ok(Some(dev)) => {
-                    println!(
-                        "[daemon] connected to {} ({:04X}:{:04X}, protocol: {})",
-                        dev.profile().name,
-                        dev.profile().vid,
-                        dev.profile().pid,
-                        dev.protocol_name()
-                    );
-                    active_device = Some(dev);
-                    waiting_logged = false;
-                }
-                Ok(None) => {
-                    if !waiting_logged {
-                        eprintln!(
-                            "[daemon] waiting for an enabled Sudokoo device (VID 0x{SUDOKOO_VID:04X})..."
-                        );
-                        waiting_logged = true;
-                    }
-                    sleep_interruptible(Duration::from_secs(2), running);
-                    continue;
-                }
-                Err(err) => {
-                    eprintln!("[daemon] failed to open Sudokoo device: {err:#}; retrying in 2s");
-                    sleep_interruptible(Duration::from_secs(2), running);
-                    continue;
-                }
-            }
+    run_loop(registry, &config, control, |event| match event {
+        RuntimeEvent::Started { backend, .. } => {
+            println!("[daemon] sensor backend: {backend}");
         }
-
-        let telemetry = match sensors.read() {
-            Ok(t) => t,
-            Err(err) => {
-                eprintln!("[daemon] sensor read error: {err:#}");
-                sleep_interruptible(interval, running);
-                continue;
-            }
-        };
-
-        if let Some(dev) = active_device.as_ref()
-            && let Err(err) = dev.send_telemetry(&telemetry)
-        {
-            eprintln!("[daemon] USB write error ({err:#}); dropping handle and reconnecting...");
-            active_device = None;
-            sleep_interruptible(Duration::from_secs(2), running);
-            continue;
+        RuntimeEvent::Connected {
+            device_name,
+            vid,
+            pid,
+            protocol,
+        } => {
+            println!(
+                "[daemon] connected to {device_name} ({vid:04X}:{pid:04X}, protocol: {protocol})"
+            );
         }
-
-        iterations += 1;
-        if max_count > 0 && iterations >= max_count {
-            break;
+        RuntimeEvent::WaitingForDevice => {
+            eprintln!(
+                "[daemon] waiting for an enabled Sudokoo device (VID 0x{SUDOKOO_VID:04X})..."
+            );
         }
-        sleep_interruptible(interval, running);
-    }
-
-    // `Option::take` transfers ownership out so `send_shutdown` runs once and the
-    // `CoolerDevice` handle closes immediately at the end of this block.
-    if let Some(dev) = active_device.take() {
-        println!("[daemon] shutting down display cleanly...");
-        dev.send_shutdown();
-    }
-
-    Ok(())
-}
-
-/// Sleeps in 100 ms chunks so `Ctrl+C` exits promptly rather than waiting a full polling interval.
-fn sleep_interruptible(duration: Duration, running: &AtomicBool) {
-    let step = Duration::from_millis(100);
-    let mut remaining = duration;
-    while remaining > Duration::ZERO && running.load(Ordering::SeqCst) {
-        let chunk = remaining.min(step);
-        std::thread::sleep(chunk);
-        remaining = remaining.saturating_sub(chunk);
-    }
+        RuntimeEvent::OpenError(err) => {
+            eprintln!("[daemon] failed to open Sudokoo device: {err}; retrying in 2s");
+        }
+        RuntimeEvent::SensorError(err) => {
+            eprintln!("[daemon] sensor read error: {err}");
+        }
+        RuntimeEvent::WriteError(err) => {
+            eprintln!("[daemon] USB write error ({err}); dropping handle and reconnecting...");
+        }
+        RuntimeEvent::ShuttingDown => {
+            println!("[daemon] shutting down display cleanly...");
+        }
+        RuntimeEvent::Telemetry { .. } | RuntimeEvent::Paused | RuntimeEvent::Resumed => {}
+    })
 }

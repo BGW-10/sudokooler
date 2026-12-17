@@ -6,4 +6,5 @@
 
 pub mod config;
 pub mod hid;
+pub mod runtime;
 pub mod sensors;
