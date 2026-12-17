@@ -262,8 +262,8 @@ fn read_cpu_freq_mhz() -> u16 {
             }
         }
 
-        if count > 0 {
-            return (sum_khz / count / 1000).min(u64::from(u16::MAX)) as u16;
+        if let Some(avg_khz) = sum_khz.checked_div(count) {
+            return (avg_khz / 1000).min(u64::from(u16::MAX)) as u16;
         }
     }
 
