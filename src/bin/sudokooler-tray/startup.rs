@@ -20,14 +20,20 @@ fn escape_xml(raw: &str) -> String {
     out
 }
 
+fn windows_parent_dir(path: &str) -> &str {
+    match path.rfind(['\\', '/']) {
+        Some(idx) if idx == 2 && path.as_bytes().get(1) == Some(&b':') => &path[..=idx],
+        Some(idx) => &path[..idx],
+        None => "",
+    }
+}
+
 /// Builds a Task Scheduler 1.2 XML definition that launches `exe_path` at user logon
 /// with `HighestAvailable` privileges in the interactive session (so the tray icon is visible).
 pub fn build_task_xml(exe_path: &Path) -> String {
-    let exe_escaped = escape_xml(&exe_path.to_string_lossy());
-    let workdir_escaped = exe_path
-        .parent()
-        .map(|p| escape_xml(&p.to_string_lossy()))
-        .unwrap_or_default();
+    let exe_raw = exe_path.to_string_lossy();
+    let exe_escaped = escape_xml(&exe_raw);
+    let workdir_escaped = escape_xml(windows_parent_dir(&exe_raw));
 
     format!(
         r#"<?xml version="1.0" encoding="UTF-16"?>
@@ -253,5 +259,8 @@ mod tests {
         assert!(xml.contains(
             r"<WorkingDirectory>C:\Program Files\sudokooler &amp; Co</WorkingDirectory>"
         ));
+
+        let root_xml = build_task_xml(Path::new(r"C:\sudokooler-tray.exe"));
+        assert!(root_xml.contains(r"<WorkingDirectory>C:\</WorkingDirectory>"));
     }
 }
