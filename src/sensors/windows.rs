@@ -71,9 +71,68 @@ enum CpuVendor {
     Other,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SupportedVendor {
+    Amd,
+    Intel,
+}
+
 enum PawnIoCpu {
     Amd,
     Intel { tj_max_c: f32 },
+}
+
+impl PawnIoCpu {
+    /// Initializes vendor-specific state (such as Intel `TjMax`) using the loaded PawnIO module.
+    fn init(vendor: SupportedVendor, handle: &OwnedHandle) -> Self {
+        match vendor {
+            SupportedVendor::Amd => Self::Amd,
+            SupportedVendor::Intel => {
+                let tj_max_c = read_msr(handle, INTEL_MSR_TEMP_TARGET)
+                    .and_then(decode_intel_tj_max_c)
+                    .unwrap_or(DEFAULT_INTEL_TJ_MAX_C);
+                Self::Intel { tj_max_c }
+            }
+        }
+    }
+
+    fn backend_name(&self) -> &'static str {
+        match self {
+            Self::Amd => "windows (PawnIO AMDFamily17 + Win32 PDH)",
+            Self::Intel { .. } => "windows (PawnIO IntelMSR + Win32 PDH)",
+        }
+    }
+
+    fn sensor_status(&self) -> SensorStatus {
+        match self {
+            Self::Amd => SensorStatus::PawnIoAmd,
+            Self::Intel { .. } => SensorStatus::PawnIoIntel,
+        }
+    }
+
+    /// Polls current CPU temperature (°C) from PawnIO using the vendor-appropriate register path.
+    fn read_temp_c(&self, handle: &OwnedHandle) -> f32 {
+        match *self {
+            Self::Amd => {
+                let _guard = PciMutexGuard::acquire_best_effort();
+                if let Some(raw) = read_smn(handle, AMD_SMN_CUR_TEMP) {
+                    return decode_amd_tctl_c(raw);
+                }
+                0.0
+            }
+            Self::Intel { tj_max_c } => {
+                if let Some(raw) = read_msr(handle, INTEL_MSR_PKG_THERM_STATUS) {
+                    return decode_intel_pkg_temp_c(raw, tj_max_c);
+                }
+                if let Some(raw) = read_msr(handle, INTEL_MSR_THERM_STATUS)
+                    && let Some(core_temp) = decode_intel_core_temp_c(raw, tj_max_c)
+                {
+                    return core_temp;
+                }
+                0.0
+            }
+        }
+    }
 }
 
 struct RaplState {
@@ -125,7 +184,7 @@ impl SensorProvider for WindowsSensors {
 
         let (cpu_temp_c, cpu_power_w) = match &mut self.pawnio {
             PawnIoBackend::Active { handle, cpu, rapl } => {
-                let temp_c = read_cpu_temp_c(handle, cpu);
+                let temp_c = cpu.read_temp_c(handle);
                 let power_w = read_rapl_power_w(handle, rapl);
                 (temp_c, power_w)
             }
@@ -150,28 +209,14 @@ impl SensorProvider for WindowsSensors {
 
     fn backend_name(&self) -> &'static str {
         match &self.pawnio {
-            PawnIoBackend::Active {
-                cpu: PawnIoCpu::Amd,
-                ..
-            } => "windows (PawnIO AMDFamily17 + Win32 PDH)",
-            PawnIoBackend::Active {
-                cpu: PawnIoCpu::Intel { .. },
-                ..
-            } => "windows (PawnIO IntelMSR + Win32 PDH)",
+            PawnIoBackend::Active { cpu, .. } => cpu.backend_name(),
             PawnIoBackend::Inactive { .. } => "windows (Win32 PDH only)",
         }
     }
 
     fn status(&self) -> SensorStatus {
         match &self.pawnio {
-            PawnIoBackend::Active {
-                cpu: PawnIoCpu::Amd,
-                ..
-            } => SensorStatus::PawnIoAmd,
-            PawnIoBackend::Active {
-                cpu: PawnIoCpu::Intel { .. },
-                ..
-            } => SensorStatus::PawnIoIntel,
+            PawnIoBackend::Active { cpu, .. } => cpu.sensor_status(),
             PawnIoBackend::Inactive { status, .. } => *status,
         }
     }
@@ -354,16 +399,16 @@ fn init_pawnio()
 -> std::result::Result<(OwnedHandle, PawnIoCpu, Option<RaplState>), (SensorStatus, String)> {
     let handle = open_pawnio_device()?;
 
-    let (module_filename, cpu_kind, pwr_unit_msr, energy_msr) = match detect_cpu_vendor() {
+    let (vendor, module_filename, pwr_unit_msr, energy_msr) = match detect_cpu_vendor() {
         CpuVendor::Amd => (
+            SupportedVendor::Amd,
             AMD_MODULE_FILENAME,
-            CpuVendor::Amd,
             AMD_MSR_PWR_UNIT,
             AMD_MSR_PKG_ENERGY_STAT,
         ),
         CpuVendor::Intel => (
+            SupportedVendor::Intel,
             INTEL_MODULE_FILENAME,
-            CpuVendor::Intel,
             INTEL_MSR_RAPL_PWR_UNIT,
             INTEL_MSR_PKG_ENERGY_STAT,
         ),
@@ -396,17 +441,7 @@ fn init_pawnio()
         )
     })?;
 
-    let cpu = match cpu_kind {
-        CpuVendor::Amd => PawnIoCpu::Amd,
-        CpuVendor::Intel => {
-            let tj_max_c = read_msr(&handle, INTEL_MSR_TEMP_TARGET)
-                .and_then(decode_intel_tj_max_c)
-                .unwrap_or(DEFAULT_INTEL_TJ_MAX_C);
-            PawnIoCpu::Intel { tj_max_c }
-        }
-        CpuVendor::Other => unreachable!(),
-    };
-
+    let cpu = PawnIoCpu::init(vendor, &handle);
     let rapl = init_rapl(&handle, pwr_unit_msr, energy_msr);
     Ok((handle, cpu, rapl))
 }
@@ -574,30 +609,6 @@ fn read_smn(handle: &OwnedHandle, addr: u64) -> Option<u64> {
         .ok()?
         .into_iter()
         .next()
-}
-
-/// Polls current CPU temperature (°C) from PawnIO using the vendor-appropriate register path.
-fn read_cpu_temp_c(handle: &OwnedHandle, cpu: &PawnIoCpu) -> f32 {
-    match *cpu {
-        PawnIoCpu::Amd => {
-            let _guard = PciMutexGuard::acquire_best_effort();
-            if let Some(raw) = read_smn(handle, AMD_SMN_CUR_TEMP) {
-                return decode_amd_tctl_c(raw);
-            }
-            0.0
-        }
-        PawnIoCpu::Intel { tj_max_c } => {
-            if let Some(raw) = read_msr(handle, INTEL_MSR_PKG_THERM_STATUS) {
-                return decode_intel_pkg_temp_c(raw, tj_max_c);
-            }
-            if let Some(raw) = read_msr(handle, INTEL_MSR_THERM_STATUS)
-                && let Some(core_temp) = decode_intel_core_temp_c(raw, tj_max_c)
-            {
-                return core_temp;
-            }
-            0.0
-        }
-    }
 }
 
 /// Computes package wattage (W) from the delta of `MSR_PKG_ENERGY_STATUS` and advances the baseline.

@@ -1,5 +1,8 @@
 //! Native Win32 system tray icon, context menu, and shared runtime integration.
 
+// Work around Clippy false positive on `thread_local!` macro expansion when `TrayApp` implements `Drop`.
+#![allow(clippy::missing_const_for_thread_local)]
+
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex};
@@ -63,7 +66,6 @@ struct TrayApp {
 }
 
 thread_local! {
-    #[allow(clippy::missing_const_for_thread_local)]
     static APP: RefCell<Option<TrayApp>> = const { RefCell::new(None) };
 }
 
