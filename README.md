@@ -39,6 +39,18 @@ sudokooler
 sudokooler --config path/to/devices.toml --interval-ms 1000 --count 0
 ```
 
+### Windows System Tray (`sudokooler-tray.exe`)
+
+On Windows, you can build and run the lightweight native Win32 system tray companion (`~2–4 MB` RAM, no WebView or console window):
+
+```powershell
+cargo build --release --bin sudokooler-tray
+.\target\release\sudokooler-tray.exe
+```
+
+- **Hover tooltip:** Live CPU temperature, wattage, usage, and clock speed (or connection/sensor status).
+- **Tray menu:** Switch `°C` / `°F` (persisted in `%APPDATA%\sudokooler\settings.toml`), pause/turn display off, toggle **Run at Startup** (elevated logon Scheduled Task), or restart as Administrator / launch PawnIO setup when needed.
+
 ## Platform Sensor Backends
 
 ### Linux

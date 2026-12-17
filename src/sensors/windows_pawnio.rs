@@ -6,6 +6,7 @@
 //! 1. **`IOCTL_PIO_LOAD_BINARY`** (`0xA1B2_2084`): loads signed `AMDFamily17.bin`
 //!    (AMD Ryzen Zen 1–5 / Family 17h–1Ah), searched in:
 //!    `SUDOKOOLER_PAWNIO_MODULE` -> `<exe_dir>\pawnio\AMDFamily17.bin` ->
+//!    `C:\Program Files\sudokooler\pawnio\AMDFamily17.bin` ->
 //!    `C:\Program Files\PawnIO\modules\AMDFamily17.bin`.
 //! 2. **`IOCTL_PIO_EXECUTE_FN`** (`0xA1B2_2104`): sends a 32-byte ASCII function name
 //!    followed by little-endian `u64` arguments and receives little-endian `u64` results:
@@ -177,6 +178,12 @@ fn find_amd_module() -> Option<PathBuf> {
         if local.is_file() {
             return Some(local);
         }
+    }
+
+    let installed_default =
+        Path::new(r"C:\Program Files\sudokooler\pawnio").join(AMD_MODULE_FILENAME);
+    if installed_default.is_file() {
+        return Some(installed_default);
     }
 
     let system_default = Path::new(r"C:\Program Files\PawnIO\modules").join(AMD_MODULE_FILENAME);
