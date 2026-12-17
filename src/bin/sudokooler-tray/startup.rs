@@ -179,14 +179,19 @@ mod win32 {
         let exe = std::env::current_exe().context("cannot determine current executable path")?;
         let verb = to_wide_null("runas");
         let file = to_wide_null(&exe.to_string_lossy());
-        // SAFETY: `verb` and `file` are NUL-terminated UTF-16 strings.
+        let params = to_wide_null("--replace");
+        let dir = exe.parent().map(|p| to_wide_null(&p.to_string_lossy()));
+        let dir_ptr = dir
+            .as_ref()
+            .map_or_else(PCWSTR::null, |d| PCWSTR(d.as_ptr()));
+        // SAFETY: `verb`, `file`, `params`, and `dir` are NUL-terminated UTF-16 strings.
         let res = unsafe {
             ShellExecuteW(
                 None,
                 PCWSTR(verb.as_ptr()),
                 PCWSTR(file.as_ptr()),
-                PCWSTR::null(),
-                PCWSTR::null(),
+                PCWSTR(params.as_ptr()),
+                dir_ptr,
                 SW_SHOWNORMAL,
             )
         };

@@ -32,6 +32,10 @@ struct TrayCli {
     /// Polling interval in milliseconds.
     #[arg(long, default_value_t = 1000)]
     interval_ms: u64,
+
+    /// Wait briefly for a previous instance to exit before acquiring the single-instance lock.
+    #[arg(long, hide = true)]
+    replace: bool,
 }
 
 fn main() -> Result<()> {
@@ -46,7 +50,7 @@ fn main() -> Result<()> {
             .context("failed to load Sudokoo device registry")?;
         let interval = Duration::from_millis(cli.interval_ms.max(100));
         let initial_settings = settings::load();
-        tray::run_tray(registry, interval, initial_settings)
+        tray::run_tray(registry, interval, initial_settings, cli.replace)
     }
 
     #[cfg(not(windows))]

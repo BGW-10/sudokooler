@@ -194,6 +194,7 @@ mod win32 {
         state: Arc<Mutex<TrayState>>,
         worker: Option<JoinHandle<()>>,
         settings: TraySettings,
+        _mutex_guard: MutexGuard,
     }
 
     thread_local! {
@@ -585,20 +586,35 @@ mod win32 {
         }
     }
 
+    fn acquire_single_instance(replace: bool) -> Result<Option<MutexGuard>> {
+        let mutex_name = to_wide_null(r"Local\sudokooler_tray_single_instance");
+        let max_attempts = if replace { 100 } else { 1 };
+        for attempt in 0..max_attempts {
+            // SAFETY: `mutex_name` is NUL-terminated UTF-16.
+            let mutex = unsafe { CreateMutexW(None, false, PCWSTR(mutex_name.as_ptr())) }
+                .context("failed to create single-instance mutex")?;
+            let guard = MutexGuard(mutex);
+            // SAFETY: `GetLastError` reads the calling thread's error state set by `CreateMutexW`.
+            if unsafe { GetLastError() } != ERROR_ALREADY_EXISTS {
+                return Ok(Some(guard));
+            }
+            drop(guard);
+            if attempt + 1 < max_attempts {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        Ok(None)
+    }
+
     pub fn run_tray(
         registry: DeviceRegistry,
         interval: Duration,
         initial_settings: TraySettings,
+        replace: bool,
     ) -> Result<()> {
-        let mutex_name = to_wide_null(r"Local\sudokooler_tray_single_instance");
-        // SAFETY: `mutex_name` is NUL-terminated UTF-16.
-        let mutex = unsafe { CreateMutexW(None, false, PCWSTR(mutex_name.as_ptr())) }
-            .context("failed to create single-instance mutex")?;
-        let _mutex_guard = MutexGuard(mutex);
-        // SAFETY: `GetLastError` reads the calling thread's error state set by `CreateMutexW`.
-        if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        let Some(mutex_guard) = acquire_single_instance(replace)? else {
             return Ok(());
-        }
+        };
 
         let class_name = to_wide_null("SudokoolerTrayWindow");
         let title = to_wide_null("sudokooler");
@@ -703,6 +719,7 @@ mod win32 {
                 state,
                 worker: Some(worker),
                 settings: initial_settings,
+                _mutex_guard: mutex_guard,
             };
             add_tray_icon(&app);
             *cell.borrow_mut() = Some(app);
