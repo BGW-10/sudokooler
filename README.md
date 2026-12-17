@@ -55,7 +55,11 @@ cargo build --release --bin sudokooler-tray
 
 ### Linux
 - Reads CPU temperature and power directly from `/sys/class/hwmon` (`k10temp`, `zenpower`, `coretemp`, `fam15h_power`) with `/sys/class/powercap/intel-rapl:0/energy_uj` fallback for wattage, `/proc/stat` for CPU usage, and `cpufreq`/`/proc/cpuinfo` for frequency—zero external runtime dependencies.
-- Install the udev rule and systemd service template from `packaging/`:
+- **Debian / Ubuntu (`.deb` package):** Download `sudokooler_<version>_amd64.deb` from [GitHub Releases](https://github.com/BGW-10/sudokooler/releases) (or build it locally with `python3 packaging/bundle_deb.py`) and install it—this automatically installs `sudokooler`, sets up udev rules, and enables the systemd service:
+  ```bash
+  sudo apt install ./sudokooler_*_amd64.deb
+  ```
+- **Manual / Other Distros:** Install the udev rule and systemd service template from `packaging/`:
   ```bash
   sudo cp packaging/99-sudokooler.rules /etc/udev/rules.d/
   sudo udevadm control --reload-rules && sudo udevadm trigger
@@ -67,27 +71,25 @@ cargo build --release --bin sudokooler-tray
 ### Windows
 On Windows, `sudokooler` reads CPU usage and effective clock speed natively via **Win32 PDH** (`Processor Information(_Total)`). Because Windows provides no built-in user-mode API for CPU die temperatures or package wattage on desktop CPUs, `sudokooler` supports **two options** for temperature and power telemetry (automatically choosing PawnIO if available, or HWiNFO64 otherwise):
 
-#### Option 1: PawnIO (Recommended — Standalone, No Background App)
-Ideal if you want `sudokooler` to run completely standalone (~2–4 MB RAM, zero background tray apps, and no 12-hour shared-memory timeout).
+#### Option 1: One-Click Installer (Recommended — Tray Icon + PawnIO)
+Ideal if you want `sudokooler` to run standalone (`~2–4 MB` RAM, no HWiNFO64 or 12-hour shared-memory timeout):
 
-**Self-Contained Bundle & GitHub Releases (`packaging/bundle-windows.ps1`):**
-You can download `sudokooler-windows-x86_64.zip` from GitHub Releases (built automatically on `v*` tags via [.github/workflows/release.yml](.github/workflows/release.yml)) or build the exact same offline bundle locally:
-```powershell
-# Build release binary + bundle PawnIO_setup.exe & AMDFamily17.bin into dist\sudokooler-windows-x86_64.zip
-powershell -ExecutionPolicy Bypass -File .\packaging\bundle-windows.ps1
-```
-Then extract `sudokooler-windows-x86_64.zip` and run from an **elevated (Administrator)** PowerShell prompt:
-```powershell
-powershell -ExecutionPolicy Bypass -File .\install.ps1
-```
-This installs PawnIO (if missing), copies `sudokooler.exe` + `pawnio\AMDFamily17.bin` into `C:\Program Files\sudokooler`, and registers/starts a silent background Scheduled Task (`SYSTEM` at startup, no terminal window; remove anytime with `powershell -ExecutionPolicy Bypass -File .\uninstall.ps1`).
+1. Download **`sudokooler-setup.exe`** from [GitHub Releases](https://github.com/BGW-10/sudokooler/releases) and double-click it *(if Windows SmartScreen warns on an unsigned release, click **More info** → **Run anyway**)*.
+2. Behind one UAC prompt, the installer:
+   - Installs the bundled signed **PawnIO** kernel driver automatically (skipped if already installed).
+   - Installs `sudokooler-tray.exe`, `sudokooler.exe`, `pawnio\AMDFamily17.bin`, and `pawnio\IntelMSR.bin` into `C:\Program Files\sudokooler`.
+   - Optionally registers a **Start sudokooler at sign-in** Task Scheduler entry (interactive `HighestAvailable` logon task so the tray icon stays visible with PawnIO access).
+   - Registers a standard Windows **Add/Remove Programs** uninstaller and launches `sudokooler-tray.exe` straight into the system tray.
 
-**Manual Setup (AMD Ryzen):**
+**Portable Archive (`sudokooler-windows-x86_64.zip`):**
+Prefer a portable zip without an installer? Download `sudokooler-windows-x86_64.zip` from GitHub Releases (or build it locally with `python packaging/bundle_windows.py`), unzip it anywhere, and run **`sudokooler-tray.exe`** (which includes built-in **Run at Startup** and **Install PawnIO Driver...** options in the tray menu) or **`sudokooler.exe`** directly from a terminal.
+
+**Manual Setup (AMD Ryzen & Intel):**
 1. Install the signed **PawnIO** kernel driver from [pawnio.eu](https://pawnio.eu/).
-2. Download `AMDFamily17.bin` from [namazso/PawnIO.Modules releases](https://github.com/namazso/PawnIO.Modules/releases) (reads Ryzen Zen 1–5 `Tctl/Tdie` temp and RAPL package wattage).
-3. Place `AMDFamily17.bin` in one of the checked locations:
-   - `C:\Program Files\PawnIO\modules\AMDFamily17.bin`
-   - `<exe_dir>\pawnio\AMDFamily17.bin`
+2. Download `AMDFamily17.bin` (AMD Ryzen Zen 1–5) or `IntelMSR.bin` (Intel Core/Xeon) from [namazso/PawnIO.Modules releases](https://github.com/namazso/PawnIO.Modules/releases).
+3. Place the `.bin` module in one of the checked locations:
+   - `C:\Program Files\PawnIO\modules\`
+   - `<exe_dir>\pawnio\`
    - Or set `SUDOKOOLER_PAWNIO_MODULE` to the `.bin` path or directory.
 4. Run `sudokooler.exe` as Administrator (or via a Task Scheduler logon task with **Run with highest privileges** enabled), since Windows requires elevation to open `\\?\GLOBALROOT\Device\PawnIO`.
 
