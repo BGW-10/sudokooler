@@ -10,8 +10,8 @@
 |  (src/sensors/)       |                   |  (src/hid/protocol/)  |                    |  (src/hid/)    |
 +-----------------------+                   +-----------------------+                    +----------------+
   Windows:                                    Factory: for_protocol()                      hidapi write()
-   1. WindowsPawnIoSensors (primary)           - Sk700vProtocol                             VID == 0x381C
-   2. WindowsHwinfoSensors (fallback)          - <future models>                            enabled PID only
+   - WindowsSensors (PawnIO + Win32 PDH)       - Sk700vProtocol                             VID == 0x381C
+                                               - <future models>                            enabled PID only
   Linux:
    - LinuxSensors (/sys + /proc)
 ```
@@ -26,9 +26,7 @@
 | `src/hid/protocol/mod.rs` | `DisplayProtocol` trait, `for_protocol()` factory, and shared framing helpers (`pad_report`, `decode_hex_packet`, `format_hex`) |
 | `src/hid/protocol/sk700v.rs` | `Sk700vProtocol` encoder, checksum calculator (`compute_checksum`), profile validation, and byte-for-byte capture unit tests |
 | `src/sensors/mod.rs` | `Telemetry` data contract, `SensorProvider` trait, and `default_provider()` OS factory |
-| `src/sensors/windows_pdh.rs` | Shared Win32 PDH counter wrapper (`PdhCpuCounters`) and RAII `OwnedHandle` |
-| `src/sensors/windows_pawnio.rs` | Standalone Windows AMD Ryzen provider (`WindowsPawnIoSensors`) via `\\?\GLOBALROOT\Device\PawnIO` + `AMDFamily17.bin` |
-| `src/sensors/windows_hwinfo.rs` | Fallback Windows provider (`WindowsHwinfoSensors`) reading `Global\HWiNFO_SENS_SM2` shared memory |
+| `src/sensors/windows.rs` | Standalone Windows provider (`WindowsSensors`) using Win32 PDH + PawnIO (`AMDFamily17.bin` / `IntelMSR.bin`) |
 | `src/sensors/linux.rs` | Zero-dependency Linux provider (`LinuxSensors`) reading `/sys/class/hwmon`, `powercap`, `/proc/stat`, and `cpufreq` |
 | `profiles/default_devices.toml` | Verified allowlisted cooler profiles |
 | `python/sk700v_prototype.py` | Standalone PEP 723 (`uv run`) SK700V reference implementation and diagnostic/decoder CLI |
@@ -36,7 +34,7 @@
 ## Core Design Principles
 
 1. **Dual Trait + Factory Abstractions:**
-   - **Sensors (`SensorProvider` + `default_provider()`):** Each platform backend owns OS handles and polling state (`PDH_HQUERY`, PawnIO `HANDLE`, `/proc/stat` tick counters). On Windows, `default_provider()` tries `WindowsPawnIoSensors::try_new()` and falls back automatically to `WindowsHwinfoSensors`.
+   - **Sensors (`SensorProvider` + `default_provider()`):** Each platform backend owns OS handles and polling state (`PDH_HQUERY`, PawnIO `HANDLE`, `/proc/stat` tick counters). On Windows, `WindowsSensors::new()` opens Win32 PDH and PawnIO (`AMDFamily17.bin` / `IntelMSR.bin`), degrading to PDH-only if PawnIO is unavailable.
    - **Protocols (`DisplayProtocol` + `for_protocol()`):** Each cooler protocol validates its `DeviceProfile` and encodes a `Telemetry` sample into `Vec<Vec<u8>>` HID reports. Returning a `Vec` of reports allows single-frame segmented displays (`SK700V`) and future multi-packet LCD transfers to share one interface.
 2. **Hardware Safety Allowlisting:**
    - `DeviceRegistry::validate()` rejects any profile whose `vid != 0x381C` or whose hex control frames fail validation.

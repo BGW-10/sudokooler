@@ -13,9 +13,7 @@
 - `src/hid/protocol/sk700v.rs` — `Sk700vProtocol` implementation, checksum calculation (`compute_checksum`), and 64-byte encoder (`encode_packet`). Covered by unit tests asserting byte-for-byte parity with captured SK700V USB HID frames.
 - `src/hid/mod.rs` — Cross-platform `hidapi` enumerator and `CoolerDevice` handle wrapper dispatching via `DisplayProtocol` with safe disconnect/reconnect handling.
 - `src/sensors/mod.rs` — Cross-platform `Telemetry` struct and `SensorProvider` trait.
-- `src/sensors/windows_pdh.rs` — Shared Win32 PDH (`Processor Information(_Total)`) helper and RAII `OwnedHandle` wrapper.
-- `src/sensors/windows_pawnio.rs` — Standalone Windows AMD Ryzen & Intel sensor backend (`WindowsPawnIoSensors`) using PawnIO (`\\?\GLOBALROOT\Device\PawnIO` + signed `AMDFamily17.bin` / `IntelMSR.bin`) and Win32 PDH.
-- `src/sensors/windows_hwinfo.rs` — Fallback Windows sensor backend (`WindowsHwinfoSensors`) using Win32 PDH and opportunistic `Global\HWiNFO_SENS_SM2` shared-memory lookup.
+- `src/sensors/windows.rs` — Standalone Windows sensor backend (`WindowsSensors`) combining Win32 PDH (`Processor Information(_Total)`) and PawnIO (`\\?\GLOBALROOT\Device\PawnIO` + signed `AMDFamily17.bin` / `IntelMSR.bin`).
 - `src/sensors/linux.rs` — Linux sensor backend: zero-dependency `/sys/class/hwmon` (`k10temp`, `zenpower`, `coretemp`), `/sys/class/powercap` RAPL fallback, `/proc/stat`, and `cpufreq`/`/proc/cpuinfo`.
 - `python/sk700v_prototype.py` — Standalone PEP 723 (`uv run`) SK700V reference implementation and USB HID diagnostic/decoder tool.
 - `docs/ARCHITECTURE.md`, `docs/ADDING_A_PROTOCOL.md`, & `docs/RUST_FOR_GO_DEVS.md` — Architecture overview, protocol/sensor expansion guide, and Go/Python-to-Rust reference.

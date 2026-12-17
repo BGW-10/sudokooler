@@ -147,7 +147,7 @@ if err != nil { return err }
 defer windows.CloseHandle(handle)
 ```
 
-**Rust** ([`src/sensors/windows_pdh.rs`](../src/sensors/windows_pdh.rs))
+**Rust** ([`src/sensors/windows.rs`](../src/sensors/windows.rs))
 ```rust
 pub(super) struct OwnedHandle(pub HANDLE); // Tuple struct: inner field accessed as self.0
 

@@ -125,17 +125,16 @@ pub fn format_sensor_line(state: &TrayState) -> String {
         (Some(b), _) if b.contains("PawnIO AMDFamily17") => "Sensors: PawnIO (AMD)".to_owned(),
         (Some(b), _) if b.contains("PawnIO IntelMSR") => "Sensors: PawnIO (Intel)".to_owned(),
         (Some(b), _) if b.contains("PawnIO") => "Sensors: PawnIO".to_owned(),
-        (Some(b), Some(note)) if b.contains("HWiNFO64") => {
+        (Some(_), Some(note)) => {
             if note.contains("access denied") {
-                "Sensors: HWiNFO64 / PDH (PawnIO needs Admin)".to_owned()
+                "Sensors: PDH only (PawnIO needs Admin)".to_owned()
             } else if note.contains("module") {
-                "Sensors: HWiNFO64 / PDH (PawnIO module missing)".to_owned()
+                "Sensors: PDH only (PawnIO module missing)".to_owned()
             } else {
-                "Sensors: HWiNFO64 / PDH (PawnIO not installed)".to_owned()
+                "Sensors: PDH only (PawnIO not installed)".to_owned()
             }
         }
-        (Some(b), None) if b.contains("HWiNFO64") => "Sensors: HWiNFO64 / PDH".to_owned(),
-        (Some(b), _) => format!("Sensors: {b}"),
+        (Some(b), None) => format!("Sensors: {b}"),
         (None, _) => "Sensors: initializing...".to_owned(),
     }
 }
@@ -795,7 +794,7 @@ mod tests {
     }
 
     #[test]
-    fn formats_sensor_line_for_pawnio_and_hwinfo() {
+    fn formats_sensor_line_for_pawnio_and_pdh() {
         let mut state = TrayState::default();
         assert_eq!(format_sensor_line(&state), "Sensors: initializing...");
 
@@ -820,19 +819,19 @@ mod tests {
         apply_event(
             &mut state,
             RuntimeEvent::Started {
-                backend: "windows (HWiNFO64 shared memory + Win32 PDH)",
+                backend: "windows (Win32 PDH only)",
                 status_note: Some("access denied opening PawnIO (run as Administrator)".to_owned()),
             },
         );
         assert_eq!(
             format_sensor_line(&state),
-            "Sensors: HWiNFO64 / PDH (PawnIO needs Admin)"
+            "Sensors: PDH only (PawnIO needs Admin)"
         );
 
         apply_event(
             &mut state,
             RuntimeEvent::Started {
-                backend: "windows (HWiNFO64 shared memory + Win32 PDH)",
+                backend: "windows (Win32 PDH only)",
                 status_note: Some(
                     "signed PawnIO module (AMDFamily17.bin) not found in standard paths".to_owned(),
                 ),
@@ -840,7 +839,7 @@ mod tests {
         );
         assert_eq!(
             format_sensor_line(&state),
-            "Sensors: HWiNFO64 / PDH (PawnIO module missing)"
+            "Sensors: PDH only (PawnIO module missing)"
         );
     }
 }
