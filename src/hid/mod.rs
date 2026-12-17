@@ -8,14 +8,15 @@ pub mod protocol;
 
 use anyhow::{Context, Result, anyhow};
 use hidapi::{DeviceInfo, HidApi, HidDevice};
+use serde::Serialize;
 
-use crate::config::{DeviceProfile, DeviceRegistry, SUDOKOO_VID};
+use crate::config::{DeviceProfile, DeviceRegistry, SUDOKOO_VID, TempUnit};
 use crate::sensors::Telemetry;
 
 use self::protocol::{DisplayProtocol, decode_hex_packet, for_protocol};
 
 /// Metadata about a discovered Sudokoo (`0x381C`) HID interface for diagnostics and `--list-devices`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct DetectedDevice {
     pub vid: u16,
     pub pid: u16,
@@ -101,6 +102,11 @@ impl CoolerDevice {
     /// Returns the active display protocol identifier (e.g., `"sk700v"`).
     pub fn protocol_name(&self) -> &'static str {
         self.protocol.name()
+    }
+
+    /// Updates the display temperature unit (`°C` / `°F`) used for subsequent telemetry frames.
+    pub fn set_temp_unit(&mut self, unit: TempUnit) {
+        self.profile.temp_unit = unit;
     }
 
     /// Sends every configured initialization control packet (e.g., display ON).

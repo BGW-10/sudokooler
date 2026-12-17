@@ -7,6 +7,7 @@
 //!   `/proc/stat`, and `cpufreq`).
 
 use anyhow::Result;
+use serde::Serialize;
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -18,7 +19,7 @@ mod windows_pawnio;
 mod windows_pdh;
 
 /// Cross-platform CPU telemetry snapshot passed to protocol encoders.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct Telemetry {
     /// CPU package or die (`Tctl/Tdie`) temperature in degrees Celsius.
     pub cpu_temp_c: f32,
@@ -37,6 +38,11 @@ pub struct Telemetry {
 pub trait SensorProvider {
     fn read(&mut self) -> Result<Telemetry>;
     fn backend_name(&self) -> &'static str;
+
+    /// Optional diagnostic note when a preferred backend (such as PawnIO) could not be used.
+    fn status_note(&self) -> Option<&str> {
+        None
+    }
 }
 
 /// Factory returning the platform-native sensor provider (`Box<dyn SensorProvider>` is a trait

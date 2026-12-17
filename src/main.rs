@@ -4,22 +4,20 @@
 //! ([`sensors`]), packet encoding ([`hid::protocol`]), and safe reconnect-aware USB
 //! HID transport ([`hid`]).
 
-mod config;
-mod hid;
-mod sensors;
-
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::Parser;
+use serde::Serialize;
 
-use crate::config::{DeviceRegistry, SUDOKOO_VID, load_registry};
-use crate::hid::protocol::{for_protocol, format_hex};
-use crate::hid::{CoolerDevice, list_sudokoo_devices};
-use crate::sensors::default_provider;
+use sudokooler::config::{DeviceRegistry, SUDOKOO_VID, load_registry};
+use sudokooler::hid::list_sudokoo_devices;
+use sudokooler::hid::protocol::{for_protocol, format_hex};
+use sudokooler::runtime::{
+    RuntimeConfig, RuntimeControl, RuntimeEvent, run_loop, sleep_interruptible,
+};
+use sudokooler::sensors::{Telemetry, default_provider};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -47,6 +45,19 @@ struct Cli {
     /// Optional sample count before exiting cleanly (0 = run until Ctrl+C).
     #[arg(long, default_value_t = 0)]
     count: usize,
+
+    /// Emit structured JSON output for --list-devices (JSON array) and --dry-run (NDJSON lines).
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Serialize)]
+struct DryRunSample<'a> {
+    backend: &'a str,
+    profile: &'a str,
+    protocol: &'a str,
+    telemetry: Telemetry,
+    packets: Vec<String>,
 }
 
 fn main() -> Result<()> {
@@ -55,30 +66,32 @@ fn main() -> Result<()> {
         load_registry(cli.config.as_deref()).context("failed to load Sudokoo device registry")?;
 
     if cli.list_devices {
-        return cmd_list_devices(&registry);
+        return cmd_list_devices(&registry, cli.json);
     }
 
-    // Go note: `Arc<AtomicBool>` is an atomic reference-counted flag shared safely
-    // between the main loop and the OS signal callback thread without a mutex.
-    let running = Arc::new(AtomicBool::new(true));
-    let signal_flag = Arc::clone(&running);
+    let control = RuntimeControl::new();
+    let signal_control = control.clone();
     ctrlc::set_handler(move || {
-        signal_flag.store(false, Ordering::SeqCst);
+        signal_control.stop();
     })
     .context("failed to install Ctrl+C signal handler")?;
 
     let interval = Duration::from_millis(cli.interval_ms.max(100));
 
     if cli.dry_run {
-        return cmd_dry_run(&registry, interval, cli.count, &running);
+        return cmd_dry_run(&registry, interval, cli.count, &control, cli.json);
     }
 
-    cmd_run_daemon(&registry, interval, cli.count, &running)
+    cmd_run_daemon(&registry, interval, cli.count, &control)
 }
 
 /// Prints every connected Sudokoo (`VID == 0x381C`) HID interface and its matching profile status.
-fn cmd_list_devices(registry: &DeviceRegistry) -> Result<()> {
+fn cmd_list_devices(registry: &DeviceRegistry, json: bool) -> Result<()> {
     let devices = list_sudokoo_devices(registry)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&devices)?);
+        return Ok(());
+    }
     if devices.is_empty() {
         println!("No Sudokoo USB HID interfaces detected (VID 0x{SUDOKOO_VID:04X}).");
         return Ok(());
@@ -119,143 +132,164 @@ fn cmd_dry_run(
     registry: &DeviceRegistry,
     interval: Duration,
     max_count: usize,
-    running: &AtomicBool,
+    control: &RuntimeControl,
+    json: bool,
 ) -> Result<()> {
     let profile = registry
         .first_enabled()
         .context("no enabled device profiles found in registry")?;
     let mut sensors = default_provider()?;
     let protocol = for_protocol(profile.protocol);
-    println!(
-        "[dry-run] sensor backend: {} | target profile: {} ({:04X}:{:04X}, protocol: {})",
-        sensors.backend_name(),
-        profile.name,
-        profile.vid,
-        profile.pid,
-        protocol.name()
-    );
+    if !json {
+        println!(
+            "[dry-run] sensor backend: {} | target profile: {} ({:04X}:{:04X}, protocol: {})",
+            sensors.backend_name(),
+            profile.name,
+            profile.vid,
+            profile.pid,
+            protocol.name()
+        );
+    }
 
     let mut iterations = 0usize;
-    while running.load(Ordering::SeqCst) {
+    while control.is_running() {
         let telemetry = sensors.read()?;
         let reports = protocol.encode_telemetry(&telemetry, profile)?;
-        for (idx, packet) in reports.iter().enumerate() {
-            let suffix = if reports.len() > 1 {
-                format!(" [{}/{}]", idx + 1, reports.len())
-            } else {
-                String::new()
+        if json {
+            let sample = DryRunSample {
+                backend: sensors.backend_name(),
+                profile: &profile.name,
+                protocol: protocol.name(),
+                telemetry,
+                packets: reports.iter().map(|pkt| format_hex(pkt)).collect(),
             };
-            println!(
-                "[dry-run]{suffix} temp={:.1}C load={}% power={}W freq={}MHz | {}",
-                telemetry.cpu_temp_c,
-                telemetry.cpu_usage_pct,
-                telemetry.cpu_power_w,
-                telemetry.cpu_freq_mhz,
-                format_hex(packet)
-            );
+            println!("{}", serde_json::to_string(&sample)?);
+        } else {
+            for (idx, packet) in reports.iter().enumerate() {
+                let suffix = if reports.len() > 1 {
+                    format!(" [{}/{}]", idx + 1, reports.len())
+                } else {
+                    String::new()
+                };
+                println!(
+                    "[dry-run]{suffix} temp={:.1}C load={}% power={}W freq={}MHz | {}",
+                    telemetry.cpu_temp_c,
+                    telemetry.cpu_usage_pct,
+                    telemetry.cpu_power_w,
+                    telemetry.cpu_freq_mhz,
+                    format_hex(packet)
+                );
+            }
         }
 
         iterations += 1;
         if max_count > 0 && iterations >= max_count {
             break;
         }
-        sleep_interruptible(interval, running);
+        sleep_interruptible(interval, control);
     }
 
     Ok(())
 }
 
 /// Connects to an allowlisted Sudokoo device and streams telemetry at `interval` until stopped.
-///
-/// Any USB I/O failure drops `active_device` (closing the stale OS handle via RAII) and
-/// retries after a 2-second backoff instead of panicking.
 fn cmd_run_daemon(
     registry: &DeviceRegistry,
     interval: Duration,
     max_count: usize,
-    running: &AtomicBool,
+    control: &RuntimeControl,
 ) -> Result<()> {
-    let mut sensors = default_provider()?;
-    println!("[daemon] sensor backend: {}", sensors.backend_name());
+    let config = RuntimeConfig {
+        interval,
+        max_count,
+        reconnect_backoff: Duration::from_secs(2),
+    };
 
-    let mut active_device: Option<CoolerDevice> = None;
-    let mut waiting_logged = false;
-    let mut iterations = 0usize;
-
-    while running.load(Ordering::SeqCst) {
-        if active_device.is_none() {
-            match CoolerDevice::open_first(registry) {
-                Ok(Some(dev)) => {
-                    println!(
-                        "[daemon] connected to {} ({:04X}:{:04X}, protocol: {})",
-                        dev.profile().name,
-                        dev.profile().vid,
-                        dev.profile().pid,
-                        dev.protocol_name()
-                    );
-                    active_device = Some(dev);
-                    waiting_logged = false;
-                }
-                Ok(None) => {
-                    if !waiting_logged {
-                        eprintln!(
-                            "[daemon] waiting for an enabled Sudokoo device (VID 0x{SUDOKOO_VID:04X})..."
-                        );
-                        waiting_logged = true;
-                    }
-                    sleep_interruptible(Duration::from_secs(2), running);
-                    continue;
-                }
-                Err(err) => {
-                    eprintln!("[daemon] failed to open Sudokoo device: {err:#}; retrying in 2s");
-                    sleep_interruptible(Duration::from_secs(2), running);
-                    continue;
-                }
-            }
+    run_loop(registry, &config, control, |event| match event {
+        RuntimeEvent::Started { backend, .. } => {
+            println!("[daemon] sensor backend: {backend}");
         }
-
-        let telemetry = match sensors.read() {
-            Ok(t) => t,
-            Err(err) => {
-                eprintln!("[daemon] sensor read error: {err:#}");
-                sleep_interruptible(interval, running);
-                continue;
-            }
-        };
-
-        if let Some(dev) = active_device.as_ref()
-            && let Err(err) = dev.send_telemetry(&telemetry)
-        {
-            eprintln!("[daemon] USB write error ({err:#}); dropping handle and reconnecting...");
-            active_device = None;
-            sleep_interruptible(Duration::from_secs(2), running);
-            continue;
+        RuntimeEvent::Connected {
+            device_name,
+            vid,
+            pid,
+            protocol,
+        } => {
+            println!(
+                "[daemon] connected to {device_name} ({vid:04X}:{pid:04X}, protocol: {protocol})"
+            );
         }
-
-        iterations += 1;
-        if max_count > 0 && iterations >= max_count {
-            break;
+        RuntimeEvent::WaitingForDevice => {
+            eprintln!(
+                "[daemon] waiting for an enabled Sudokoo device (VID 0x{SUDOKOO_VID:04X})..."
+            );
         }
-        sleep_interruptible(interval, running);
-    }
-
-    // `Option::take` transfers ownership out so `send_shutdown` runs once and the
-    // `CoolerDevice` handle closes immediately at the end of this block.
-    if let Some(dev) = active_device.take() {
-        println!("[daemon] shutting down display cleanly...");
-        dev.send_shutdown();
-    }
-
-    Ok(())
+        RuntimeEvent::OpenError(err) => {
+            eprintln!("[daemon] failed to open Sudokoo device: {err}; retrying in 2s");
+        }
+        RuntimeEvent::SensorError(err) => {
+            eprintln!("[daemon] sensor read error: {err}");
+        }
+        RuntimeEvent::WriteError(err) => {
+            eprintln!("[daemon] USB write error ({err}); dropping handle and reconnecting...");
+        }
+        RuntimeEvent::ShuttingDown => {
+            println!("[daemon] shutting down display cleanly...");
+        }
+        RuntimeEvent::Telemetry { .. } | RuntimeEvent::Paused | RuntimeEvent::Resumed => {}
+    })
 }
 
-/// Sleeps in 100 ms chunks so `Ctrl+C` exits promptly rather than waiting a full polling interval.
-fn sleep_interruptible(duration: Duration, running: &AtomicBool) {
-    let step = Duration::from_millis(100);
-    let mut remaining = duration;
-    while remaining > Duration::ZERO && running.load(Ordering::SeqCst) {
-        let chunk = remaining.min(step);
-        std::thread::sleep(chunk);
-        remaining = remaining.saturating_sub(chunk);
+#[cfg(test)]
+mod tests {
+    use sudokooler::hid::DetectedDevice;
+
+    use super::*;
+
+    #[test]
+    fn dry_run_sample_serializes_to_single_line_json() {
+        let sample = DryRunSample {
+            backend: "mock-backend",
+            profile: "Sudokoo SK700V",
+            protocol: "sk700v",
+            telemetry: Telemetry {
+                cpu_temp_c: 47.0,
+                cpu_usage_pct: 16,
+                cpu_power_w: 40,
+                cpu_freq_mhz: 5025,
+            },
+            packets: vec!["10680109".to_string()],
+        };
+        let line = serde_json::to_string(&sample).unwrap();
+        assert!(!line.contains('\n'));
+        let parsed: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(parsed["backend"], "mock-backend");
+        assert_eq!(parsed["profile"], "Sudokoo SK700V");
+        assert_eq!(parsed["protocol"], "sk700v");
+        assert_eq!(parsed["telemetry"]["cpu_temp_c"], 47.0);
+        assert_eq!(parsed["packets"][0], "10680109");
+    }
+
+    #[test]
+    fn detected_devices_serialize_to_json_array() {
+        let devices = vec![DetectedDevice {
+            vid: 0x381C,
+            pid: 0x0003,
+            usage_page: 0xFF,
+            usage: 0x01,
+            interface_number: 0,
+            manufacturer: "Sudokoo".to_string(),
+            product: "SK700V".to_string(),
+            path: "hid://test".to_string(),
+            matched_profile: Some("Sudokoo SK700V".to_string()),
+            enabled: true,
+        }];
+        let json = serde_json::to_string_pretty(&devices).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(parsed.is_array());
+        assert_eq!(parsed[0]["vid"], 0x381C);
+        assert_eq!(parsed[0]["pid"], 0x0003);
+        assert_eq!(parsed[0]["matched_profile"], "Sudokoo SK700V");
+        assert_eq!(parsed[0]["enabled"], true);
     }
 }

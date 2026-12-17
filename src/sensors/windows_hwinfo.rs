@@ -106,6 +106,10 @@ impl SensorProvider for WindowsHwinfoSensors {
     fn backend_name(&self) -> &'static str {
         "windows (HWiNFO64 shared memory + Win32 PDH)"
     }
+
+    fn status_note(&self) -> Option<&str> {
+        self.pawnio_reason.as_deref()
+    }
 }
 
 #[derive(Default)]
