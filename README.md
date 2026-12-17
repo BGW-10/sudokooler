@@ -77,17 +77,8 @@ Ideal if you want `sudokooler` to run standalone (`~2–4 MB` RAM, no HWiNFO64 o
    - Optionally registers a **Start sudokooler at sign-in** Task Scheduler entry (interactive `HighestAvailable` logon task so the tray icon stays visible with PawnIO access).
    - Registers a standard Windows **Add/Remove Programs** uninstaller and launches `sudokooler-tray.exe` straight into the system tray.
 
-**Portable CLI Bundle (`packaging/bundle-windows.ps1`):**
-Prefer a zip archive without an installer? Download `sudokooler-windows-x86_64.zip` from GitHub Releases or build it locally (this also builds `dist\sudokooler-setup.exe` when [Inno Setup 6](https://jrsoftware.org/isinfo.php) is installed):
-```powershell
-# Build release binaries + bundle PawnIO_setup.exe & AMDFamily17.bin into dist\
-powershell -ExecutionPolicy Bypass -File .\packaging\bundle-windows.ps1
-```
-Then extract `sudokooler-windows-x86_64.zip` and run from an **elevated (Administrator)** PowerShell prompt:
-```powershell
-powershell -ExecutionPolicy Bypass -File .\install.ps1
-```
-This installs PawnIO (if missing), copies `sudokooler.exe`, `sudokooler-tray.exe`, and `pawnio\AMDFamily17.bin` into `C:\Program Files\sudokooler`, and registers/starts a silent background Scheduled Task (`SYSTEM` at startup, no terminal window; remove anytime with `powershell -ExecutionPolicy Bypass -File .\uninstall.ps1`).
+**Portable Archive (`sudokooler-windows-x86_64.zip`):**
+Prefer a portable zip without an installer? Download `sudokooler-windows-x86_64.zip` from GitHub Releases (or build it locally with `powershell -ExecutionPolicy Bypass -File .\packaging\bundle-windows.ps1`), unzip it anywhere, and run **`sudokooler-tray.exe`** (which includes built-in **Run at Startup** and **Install PawnIO Driver...** options in the tray menu) or **`sudokooler.exe`** directly from a terminal.
 
 **Manual Setup (AMD Ryzen):**
 1. Install the signed **PawnIO** kernel driver from [pawnio.eu](https://pawnio.eu/).

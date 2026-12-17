@@ -7,9 +7,10 @@
       1. Runs 'cargo build --release' (unless -SkipBuild is passed).
       2. Fetches the latest PawnIO_setup.exe (namazso/PawnIO.Setup) and signed
          AMDFamily17.bin (namazso/PawnIO.Modules) from GitHub Releases.
-      3. Assembles dist\sudokooler-windows-x86_64\ with sudokooler.exe, PawnIO assets,
-         offline install.ps1 / uninstall.ps1 scripts, README.md, and THIRD_PARTY_LICENSES.txt.
-      4. Compresses the staging folder to dist\sudokooler-windows-x86_64.zip.
+      3. Assembles dist\sudokooler-windows-x86_64\ with sudokooler.exe, sudokooler-tray.exe,
+         PawnIO assets, LICENSE, README.md, and THIRD_PARTY_LICENSES.txt.
+      4. Compresses the staging folder to dist\sudokooler-windows-x86_64.zip and compiles
+         dist\sudokooler-setup.exe when Inno Setup (iscc) is available.
 #>
 
 [CmdletBinding()]
@@ -126,8 +127,6 @@ try {
     Write-Host "[3/4] Staging bundle files into '$stageDir'..."
     Copy-Item -LiteralPath $BinaryPath -Destination (Join-Path $stageDir "sudokooler.exe") -Force
     Copy-Item -LiteralPath $TrayBinaryPath -Destination (Join-Path $stageDir "sudokooler-tray.exe") -Force
-    Copy-Item -LiteralPath (Join-Path $repoRoot "packaging\install-bundle.ps1") -Destination (Join-Path $stageDir "install.ps1") -Force
-    Copy-Item -LiteralPath (Join-Path $repoRoot "packaging\uninstall-bundle.ps1") -Destination (Join-Path $stageDir "uninstall.ps1") -Force
     Copy-Item -LiteralPath (Join-Path $repoRoot "LICENSE") -Destination (Join-Path $stageDir "LICENSE") -Force
     Copy-Item -LiteralPath (Join-Path $repoRoot "README.md") -Destination (Join-Path $stageDir "README.md") -Force
 
