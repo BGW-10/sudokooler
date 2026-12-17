@@ -225,7 +225,6 @@ mod win32 {
 }
 
 #[cfg(windows)]
-#[allow(unused_imports)]
 pub use win32::{
     is_elevated, is_startup_enabled, launch_pawnio_setup_or_website, relaunch_elevated,
     set_startup_enabled,
