@@ -55,7 +55,11 @@ cargo build --release --bin sudokooler-tray
 
 ### Linux
 - Reads CPU temperature and power directly from `/sys/class/hwmon` (`k10temp`, `zenpower`, `coretemp`, `fam15h_power`) with `/sys/class/powercap/intel-rapl:0/energy_uj` fallback for wattage, `/proc/stat` for CPU usage, and `cpufreq`/`/proc/cpuinfo` for frequency—zero external runtime dependencies.
-- Install the udev rule and systemd service template from `packaging/`:
+- **Debian / Ubuntu (`.deb` package):** Download `sudokooler_<version>_amd64.deb` from [GitHub Releases](https://github.com/BGW-10/sudokooler/releases) (or build it locally with `python3 packaging/bundle_deb.py`) and install it—this automatically installs `sudokooler`, sets up udev rules, and enables the systemd service:
+  ```bash
+  sudo apt install ./sudokooler_*_amd64.deb
+  ```
+- **Manual / Other Distros:** Install the udev rule and systemd service template from `packaging/`:
   ```bash
   sudo cp packaging/99-sudokooler.rules /etc/udev/rules.d/
   sudo udevadm control --reload-rules && sudo udevadm trigger

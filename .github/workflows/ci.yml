@@ -42,3 +42,7 @@ jobs:
       - name: Validate Inno Setup script
         if: runner.os == 'Windows'
         run: python packaging/bundle_windows.py --validate-iss-only
+
+      - name: Validate Debian package script
+        if: runner.os == 'Linux'
+        run: python3 packaging/bundle_deb.py --validate-only

@@ -56,7 +56,7 @@ jobs:
       - name: Build release binary
         run: cargo build --release --bin sudokooler
 
-      - name: Package Linux archive
+      - name: Package Linux archive and Debian package
         run: |
           mkdir -p dist/sudokooler-linux-x86_64
           cp target/release/sudokooler dist/sudokooler-linux-x86_64/
@@ -65,12 +65,15 @@ jobs:
           cp LICENSE dist/sudokooler-linux-x86_64/
           cp README.md dist/sudokooler-linux-x86_64/
           tar -C dist -czf dist/sudokooler-linux-x86_64.tar.gz sudokooler-linux-x86_64
+          python3 packaging/bundle_deb.py --skip-build
 
-      - name: Upload Linux artifact
+      - name: Upload Linux artifacts
         uses: actions/upload-artifact@v4
         with:
           name: sudokooler-linux-x86_64
-          path: dist/sudokooler-linux-x86_64.tar.gz
+          path: |
+            dist/sudokooler_*_amd64.deb
+            dist/sudokooler-linux-x86_64.tar.gz
           if-no-files-found: error
 
   publish-release:
