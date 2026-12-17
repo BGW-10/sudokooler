@@ -122,12 +122,14 @@ pub fn format_status_line(state: &TrayState) -> String {
 /// Formats a concise human-readable sensor backend line for the tray popup menu.
 pub fn format_sensor_line(state: &TrayState) -> String {
     match (state.backend, state.status_note.as_deref()) {
-        (Some(b), _) if b.contains("PawnIO") => "Sensors: PawnIO (AMD)".to_owned(),
+        (Some(b), _) if b.contains("PawnIO AMDFamily17") => "Sensors: PawnIO (AMD)".to_owned(),
+        (Some(b), _) if b.contains("PawnIO IntelMSR") => "Sensors: PawnIO (Intel)".to_owned(),
+        (Some(b), _) if b.contains("PawnIO") => "Sensors: PawnIO".to_owned(),
         (Some(b), Some(note)) if b.contains("HWiNFO64") => {
             if note.contains("access denied") {
                 "Sensors: HWiNFO64 / PDH (PawnIO needs Admin)".to_owned()
             } else if note.contains("module") {
-                "Sensors: HWiNFO64 / PDH (AMDFamily17.bin missing)".to_owned()
+                "Sensors: HWiNFO64 / PDH (PawnIO module missing)".to_owned()
             } else {
                 "Sensors: HWiNFO64 / PDH (PawnIO not installed)".to_owned()
             }
@@ -809,6 +811,15 @@ mod tests {
         apply_event(
             &mut state,
             RuntimeEvent::Started {
+                backend: "windows (PawnIO IntelMSR + Win32 PDH)",
+                status_note: None,
+            },
+        );
+        assert_eq!(format_sensor_line(&state), "Sensors: PawnIO (Intel)");
+
+        apply_event(
+            &mut state,
+            RuntimeEvent::Started {
                 backend: "windows (HWiNFO64 shared memory + Win32 PDH)",
                 status_note: Some("access denied opening PawnIO (run as Administrator)".to_owned()),
             },
@@ -829,7 +840,7 @@ mod tests {
         );
         assert_eq!(
             format_sensor_line(&state),
-            "Sensors: HWiNFO64 / PDH (AMDFamily17.bin missing)"
+            "Sensors: HWiNFO64 / PDH (PawnIO module missing)"
         );
     }
 }

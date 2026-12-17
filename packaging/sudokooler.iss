@@ -33,7 +33,7 @@ WizardStyle=modern
 CloseApplications=yes
 
 [Tasks]
-Name: "pawnio"; Description: "Install PawnIO kernel driver (recommended for AMD Ryzen temperature & wattage)"; Check: NeedsPawnIoInstall
+Name: "pawnio"; Description: "Install PawnIO kernel driver (recommended for CPU temperature & wattage)"; Check: NeedsPawnIoInstall
 Name: "startup"; Description: "Start sudokooler automatically at Windows sign-in"
 
 [Files]
@@ -41,6 +41,7 @@ Source: "{#StageDir}\sudokooler-tray.exe"; DestDir: "{app}"; Flags: ignoreversio
 Source: "{#StageDir}\sudokooler.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\assets\sudokooler.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\pawnio\AMDFamily17.bin"; DestDir: "{app}\pawnio"; Flags: ignoreversion
+Source: "{#StageDir}\pawnio\IntelMSR.bin"; DestDir: "{app}\pawnio"; Flags: ignoreversion
 Source: "{#StageDir}\installer\PawnIO_setup.exe"; DestDir: "{app}\installer"; Flags: ignoreversion
 Source: "{#StageDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion

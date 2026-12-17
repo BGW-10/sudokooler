@@ -103,6 +103,7 @@ def validate_iss_offline(repo_root: Path) -> None:
             "sudokooler-tray.exe",
             "sudokooler.exe",
             "pawnio/AMDFamily17.bin",
+            "pawnio/IntelMSR.bin",
             "installer/PawnIO_setup.exe",
         ):
             (stage / rel).write_bytes(b"")
@@ -192,7 +193,7 @@ def main() -> int:
     pawnio_stage.mkdir(parents=True, exist_ok=True)
     installer_stage.mkdir(parents=True, exist_ok=True)
 
-    print("[2/4] Downloading latest PawnIO installer and AMDFamily17.bin...")
+    print("[2/4] Downloading latest PawnIO installer and CPU modules...")
     setup_tag, setup_name, setup_url = get_release_asset("namazso/PawnIO.Setup", "PawnIO_setup*.exe")
     download_file(setup_url, installer_stage / "PawnIO_setup.exe")
     print(f"      Fetched {setup_name} ({setup_tag})")
@@ -202,14 +203,15 @@ def main() -> int:
         mod_zip = Path(tmp) / mod_name
         download_file(mod_url, mod_zip)
         with zipfile.ZipFile(mod_zip) as zf:
-            amd_member = next(
-                (m for m in zf.namelist() if Path(m).name == "AMDFamily17.bin" and not m.endswith("/")),
-                None,
-            )
-            if not amd_member:
-                raise RuntimeError(f"AMDFamily17.bin not found inside {mod_name}.")
-            (pawnio_stage / "AMDFamily17.bin").write_bytes(zf.read(amd_member))
-    print(f"      Extracted AMDFamily17.bin ({mod_tag})")
+            for mod_file in ("AMDFamily17.bin", "IntelMSR.bin"):
+                member = next(
+                    (m for m in zf.namelist() if Path(m).name == mod_file and not m.endswith("/")),
+                    None,
+                )
+                if not member:
+                    raise RuntimeError(f"{mod_file} not found inside {mod_name}.")
+                (pawnio_stage / mod_file).write_bytes(zf.read(member))
+    print(f"      Extracted AMDFamily17.bin & IntelMSR.bin ({mod_tag})")
 
     print(f"[3/4] Staging bundle files into '{stage_dir}'...")
     shutil.copy2(bin_path, stage_dir / "sudokooler.exe")
@@ -226,7 +228,7 @@ def main() -> int:
         f"2. PawnIO Driver Installer (installer\\PawnIO_setup.exe, version {setup_tag})\n"
         "   License: GPL-2.0\n"
         "   Source:  https://github.com/namazso/PawnIO\n\n"
-        f"3. PawnIO AMDFamily17 Module (pawnio\\AMDFamily17.bin, version {mod_tag})\n"
+        f"3. PawnIO CPU Modules (pawnio\\AMDFamily17.bin, pawnio\\IntelMSR.bin, version {mod_tag})\n"
         "   License: LGPL-2.1-or-later\n"
         "   Source:  https://github.com/namazso/PawnIO.Modules\n"
     )

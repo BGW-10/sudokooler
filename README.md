@@ -77,19 +77,19 @@ Ideal if you want `sudokooler` to run standalone (`~2–4 MB` RAM, no HWiNFO64 o
 1. Download **`sudokooler-setup.exe`** from [GitHub Releases](https://github.com/BGW-10/sudokooler/releases) and double-click it *(if Windows SmartScreen warns on an unsigned release, click **More info** → **Run anyway**)*.
 2. Behind one UAC prompt, the installer:
    - Installs the bundled signed **PawnIO** kernel driver automatically (skipped if already installed).
-   - Installs `sudokooler-tray.exe`, `sudokooler.exe`, and `pawnio\AMDFamily17.bin` into `C:\Program Files\sudokooler`.
+   - Installs `sudokooler-tray.exe`, `sudokooler.exe`, `pawnio\AMDFamily17.bin`, and `pawnio\IntelMSR.bin` into `C:\Program Files\sudokooler`.
    - Optionally registers a **Start sudokooler at sign-in** Task Scheduler entry (interactive `HighestAvailable` logon task so the tray icon stays visible with PawnIO access).
    - Registers a standard Windows **Add/Remove Programs** uninstaller and launches `sudokooler-tray.exe` straight into the system tray.
 
 **Portable Archive (`sudokooler-windows-x86_64.zip`):**
 Prefer a portable zip without an installer? Download `sudokooler-windows-x86_64.zip` from GitHub Releases (or build it locally with `python packaging/bundle_windows.py`), unzip it anywhere, and run **`sudokooler-tray.exe`** (which includes built-in **Run at Startup** and **Install PawnIO Driver...** options in the tray menu) or **`sudokooler.exe`** directly from a terminal.
 
-**Manual Setup (AMD Ryzen):**
+**Manual Setup (AMD Ryzen & Intel):**
 1. Install the signed **PawnIO** kernel driver from [pawnio.eu](https://pawnio.eu/).
-2. Download `AMDFamily17.bin` from [namazso/PawnIO.Modules releases](https://github.com/namazso/PawnIO.Modules/releases) (reads Ryzen Zen 1–5 `Tctl/Tdie` temp and RAPL package wattage).
-3. Place `AMDFamily17.bin` in one of the checked locations:
-   - `C:\Program Files\PawnIO\modules\AMDFamily17.bin`
-   - `<exe_dir>\pawnio\AMDFamily17.bin`
+2. Download `AMDFamily17.bin` (AMD Ryzen Zen 1–5) or `IntelMSR.bin` (Intel Core/Xeon) from [namazso/PawnIO.Modules releases](https://github.com/namazso/PawnIO.Modules/releases).
+3. Place the `.bin` module in one of the checked locations:
+   - `C:\Program Files\PawnIO\modules\`
+   - `<exe_dir>\pawnio\`
    - Or set `SUDOKOOLER_PAWNIO_MODULE` to the `.bin` path or directory.
 4. Run `sudokooler.exe` as Administrator (or via a Task Scheduler logon task with **Run with highest privileges** enabled), since Windows requires elevation to open `\\?\GLOBALROOT\Device\PawnIO`.
 
