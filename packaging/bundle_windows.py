@@ -12,13 +12,14 @@ import fnmatch
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import urllib.request
 import zipfile
+
+from version import read_cargo_version
 
 BUNDLE_NAME = "sudokooler-windows-x86_64"
 DEFAULT_ISCC = Path(r"C:\Program Files (x86)\Inno Setup 6\ISCC.exe")
@@ -44,13 +45,6 @@ def parse_args() -> argparse.Namespace:
         help="Validate packaging/sudokooler.iss offline with dummy staged files",
     )
     return parser.parse_args()
-
-
-def read_cargo_version(repo_root: Path) -> str:
-    """Return the crate version from Cargo.toml, defaulting to 0.1.0."""
-    cargo_toml = (repo_root / "Cargo.toml").read_text(encoding="utf-8")
-    match = re.search(r'(?m)^version\s*=\s*"([^"]+)"', cargo_toml)
-    return match.group(1) if match else "0.1.0"
 
 
 def find_iscc() -> str | None:

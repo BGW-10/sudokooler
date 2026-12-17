@@ -1,0 +1,16 @@
+#!/bin/sh
+set -e
+
+if command -v udevadm >/dev/null 2>&1; then
+    udevadm control --reload-rules >/dev/null 2>&1 || true
+    udevadm trigger --subsystem-match=hidraw >/dev/null 2>&1 || true
+fi
+
+if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    if [ "$1" = "configure" ] && [ -z "$2" ]; then
+        systemctl enable --now sudokooler.service >/dev/null 2>&1 || true
+    else
+        systemctl try-restart sudokooler.service >/dev/null 2>&1 || true
+    fi
+fi
