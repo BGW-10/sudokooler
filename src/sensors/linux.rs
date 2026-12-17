@@ -215,9 +215,10 @@ fn discover_rapl_path() -> (Option<PathBuf>, u64) {
     if !energy.exists() {
         return (None, 0);
     }
-    let max_uj =
-        read_u64_file(Path::new("/sys/class/powercap/intel-rapl:0/max_energy_range_uj"))
-            .unwrap_or(0);
+    let max_uj = read_u64_file(Path::new(
+        "/sys/class/powercap/intel-rapl:0/max_energy_range_uj",
+    ))
+    .unwrap_or(0);
     (Some(energy), max_uj)
 }
 
@@ -279,9 +280,7 @@ fn read_cpu_freq_mhz() -> u16 {
             }
         }
         if count > 0 {
-            return (sum_mhz / count as f64)
-                .round()
-                .clamp(0.0, u16::MAX as f64) as u16;
+            return (sum_mhz / count as f64).round().clamp(0.0, u16::MAX as f64) as u16;
         }
     }
 

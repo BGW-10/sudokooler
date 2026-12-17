@@ -151,14 +151,13 @@ impl DeviceRegistry {
                 .iter()
                 .chain(profile.shutdown_packets.iter())
             {
-                let decoded = decode_hex_packet(pkt_hex, profile.report_length).with_context(
-                    || {
+                let decoded =
+                    decode_hex_packet(pkt_hex, profile.report_length).with_context(|| {
                         format!(
                             "invalid profile '{}': bad control packet '{pkt_hex}'",
                             profile.name
                         )
-                    },
-                )?;
+                    })?;
 
                 if decoded[0] != profile.report_id {
                     bail!(
@@ -171,7 +170,10 @@ impl DeviceRegistry {
             }
 
             if profile.enabled && !enabled_pids.insert(profile.pid) {
-                bail!("duplicate enabled device profile for PID 0x{:04X}", profile.pid);
+                bail!(
+                    "duplicate enabled device profile for PID 0x{:04X}",
+                    profile.pid
+                );
             }
         }
 

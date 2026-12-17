@@ -51,8 +51,8 @@ struct Cli {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    let registry = load_registry(cli.config.as_deref())
-        .context("failed to load Sudokoo device registry")?;
+    let registry =
+        load_registry(cli.config.as_deref()).context("failed to load Sudokoo device registry")?;
 
     if cli.list_devices {
         return cmd_list_devices(&registry);
@@ -80,9 +80,7 @@ fn main() -> Result<()> {
 fn cmd_list_devices(registry: &DeviceRegistry) -> Result<()> {
     let devices = list_sudokoo_devices(registry)?;
     if devices.is_empty() {
-        println!(
-            "No Sudokoo USB HID interfaces detected (VID 0x{SUDOKOO_VID:04X})."
-        );
+        println!("No Sudokoo USB HID interfaces detected (VID 0x{SUDOKOO_VID:04X}).");
         return Ok(());
     }
 

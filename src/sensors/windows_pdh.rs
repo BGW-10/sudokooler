@@ -69,9 +69,7 @@ impl PdhCpuCounters {
             query.handle,
             "\\Processor Information(_Total)\\% Processor Utility",
         )
-        .or_else(|_| {
-            add_english_counter(query.handle, "\\Processor(_Total)\\% Processor Time")
-        })?;
+        .or_else(|_| add_english_counter(query.handle, "\\Processor(_Total)\\% Processor Time"))?;
 
         let base_freq_counter = add_english_counter(
             query.handle,
@@ -109,7 +107,9 @@ impl PdhCpuCounters {
         // SAFETY: `self.query.handle` remains valid for the lifetime of `self.query`.
         let status = unsafe { PdhCollectQueryData(self.query.handle) };
         if status != ERROR_SUCCESS.0 {
-            return Err(anyhow!("PdhCollectQueryData failed with status 0x{status:08X}"));
+            return Err(anyhow!(
+                "PdhCollectQueryData failed with status 0x{status:08X}"
+            ));
         }
 
         let cpu_usage_pct = read_pdh_double(self.usage_counter)

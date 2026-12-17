@@ -95,10 +95,15 @@ impl SensorProvider for WindowsPawnIoSensors {
             .rapl
             .as_mut()
             .and_then(|state| {
-                let now_raw = execute(&self.handle, "ioctl_read_msr", &[AMD_MSR_PKG_ENERGY_STAT], 1)
-                    .ok()?
-                    .into_iter()
-                    .next()?;
+                let now_raw = execute(
+                    &self.handle,
+                    "ioctl_read_msr",
+                    &[AMD_MSR_PKG_ENERGY_STAT],
+                    1,
+                )
+                .ok()?
+                .into_iter()
+                .next()?;
                 let now_at = Instant::now();
                 let elapsed = now_at.duration_since(state.prev_at).as_secs_f64();
                 let watts = decode_amd_rapl_watts(
@@ -221,8 +226,8 @@ fn execute(handle: &OwnedHandle, fn_name: &str, args: &[u64], out_len: usize) ->
 
     let count = (bytes_returned as usize) / std::mem::size_of::<u64>();
     let mut out = Vec::with_capacity(count);
-    for chunk in raw_out[..count * 8].chunks_exact(8) {
-        out.push(u64::from_le_bytes(chunk.try_into().expect("8-byte chunk")));
+    for chunk in raw_out[..count * 8].as_chunks::<8>().0 {
+        out.push(u64::from_le_bytes(*chunk));
     }
     Ok(out)
 }
@@ -285,7 +290,7 @@ impl Drop for PciMutexGuard {
 }
 
 pub(crate) fn build_execute_input(fn_name: &str, args: &[u64]) -> Vec<u8> {
-    let mut buf = vec![0u8; FN_NAME_LENGTH + args.len() * std::mem::size_of::<u64>()];
+    let mut buf = vec![0u8; FN_NAME_LENGTH + std::mem::size_of_val(args)];
     let name_bytes = fn_name.as_bytes();
     let copy_len = name_bytes.len().min(FN_NAME_LENGTH - 1);
     buf[..copy_len].copy_from_slice(&name_bytes[..copy_len]);

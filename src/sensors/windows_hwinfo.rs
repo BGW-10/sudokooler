@@ -161,8 +161,7 @@ fn read_hwinfo_cpu_sensors() -> Option<HwinfoSnapshot> {
     }
     let full_guard = MappedView(full_view);
     // SAFETY: `MapViewOfFile` succeeded for `total_bytes`, kept alive by `full_guard`.
-    let bytes =
-        unsafe { std::slice::from_raw_parts(full_guard.0.Value as *const u8, total_bytes) };
+    let bytes = unsafe { std::slice::from_raw_parts(full_guard.0.Value as *const u8, total_bytes) };
 
     let mut snap = HwinfoSnapshot::default();
     let mut temp_priority = usize::MAX;
