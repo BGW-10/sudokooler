@@ -4,10 +4,6 @@
 //! ([`sensors`]), packet encoding ([`hid::protocol`]), and safe reconnect-aware USB
 //! HID transport ([`hid`]).
 
-mod config;
-mod hid;
-mod sensors;
-
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,10 +12,10 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use clap::Parser;
 
-use crate::config::{DeviceRegistry, SUDOKOO_VID, load_registry};
-use crate::hid::protocol::{for_protocol, format_hex};
-use crate::hid::{CoolerDevice, list_sudokoo_devices};
-use crate::sensors::default_provider;
+use sudokooler::config::{DeviceRegistry, SUDOKOO_VID, load_registry};
+use sudokooler::hid::protocol::{for_protocol, format_hex};
+use sudokooler::hid::{CoolerDevice, list_sudokoo_devices};
+use sudokooler::sensors::default_provider;
 
 #[derive(Debug, Parser)]
 #[command(
