@@ -19,7 +19,7 @@ if ($task) {
     Unregister-ScheduledTask -TaskName "sudokooler" -Confirm:$false
 }
 
-$procs = Get-Process -Name "sudokooler" -ErrorAction SilentlyContinue
+$procs = Get-Process -Name "sudokooler", "sudokooler-tray" -ErrorAction SilentlyContinue
 if ($procs) {
     Write-Host "Stopping running sudokooler process..."
     $procs | Stop-Process -Force

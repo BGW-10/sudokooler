@@ -70,7 +70,7 @@ if ($SkipDriver) {
 # Step 2: Copy sudokooler files to $InstallDir
 Write-Host "[2/3] Installing sudokooler into '$InstallDir'..."
 Stop-ScheduledTask -TaskName "sudokooler" -ErrorAction SilentlyContinue
-Get-Process -Name "sudokooler" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Get-Process -Name "sudokooler", "sudokooler-tray" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 300
 
 $pawnioDstDir = Join-Path $InstallDir "pawnio"
@@ -79,8 +79,10 @@ New-Item -ItemType Directory -Path $pawnioDstDir -Force | Out-Null
 
 $copyMap = @(
     @{ Src = $exeSrc; Dst = (Join-Path $InstallDir "sudokooler.exe") },
+    @{ Src = (Join-Path $bundleRoot "sudokooler-tray.exe"); Dst = (Join-Path $InstallDir "sudokooler-tray.exe") },
     @{ Src = $modSrc; Dst = (Join-Path $pawnioDstDir "AMDFamily17.bin") },
     @{ Src = (Join-Path $bundleRoot "uninstall.ps1"); Dst = (Join-Path $InstallDir "uninstall.ps1") },
+    @{ Src = (Join-Path $bundleRoot "LICENSE"); Dst = (Join-Path $InstallDir "LICENSE") },
     @{ Src = (Join-Path $bundleRoot "README.md"); Dst = (Join-Path $InstallDir "README.md") },
     @{ Src = (Join-Path $bundleRoot "THIRD_PARTY_LICENSES.txt"); Dst = (Join-Path $InstallDir "THIRD_PARTY_LICENSES.txt") }
 )

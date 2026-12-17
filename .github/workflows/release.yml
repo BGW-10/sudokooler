@@ -20,20 +20,22 @@ jobs:
       - name: Run tests
         run: cargo test
 
-      - name: Build release binary
-        run: cargo build --release
+      - name: Build release binaries
+        run: cargo build --release --bins
 
-      - name: Package self-contained Windows bundle
+      - name: Package self-contained Windows bundle and installer
         shell: pwsh
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: .\packaging\bundle-windows.ps1 -SkipBuild
+        run: .\packaging\bundle-windows.ps1 -SkipBuild -RequireInstaller
 
-      - name: Upload Windows artifact
+      - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
           name: sudokooler-windows-x86_64
-          path: dist/sudokooler-windows-x86_64.zip
+          path: |
+            dist/sudokooler-setup.exe
+            dist/sudokooler-windows-x86_64.zip
           if-no-files-found: error
 
   build-linux:
@@ -53,7 +55,7 @@ jobs:
         run: cargo test
 
       - name: Build release binary
-        run: cargo build --release
+        run: cargo build --release --bin sudokooler
 
       - name: Package Linux archive
         run: |
@@ -61,6 +63,7 @@ jobs:
           cp target/release/sudokooler dist/sudokooler-linux-x86_64/
           cp packaging/99-sudokooler.rules dist/sudokooler-linux-x86_64/
           cp packaging/sudokooler.service dist/sudokooler-linux-x86_64/
+          cp LICENSE dist/sudokooler-linux-x86_64/
           cp README.md dist/sudokooler-linux-x86_64/
           tar -C dist -czf dist/sudokooler-linux-x86_64.tar.gz sudokooler-linux-x86_64
 

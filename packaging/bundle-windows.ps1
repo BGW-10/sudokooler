@@ -16,7 +16,10 @@
 param(
     [string]$OutDir = "dist",
     [switch]$SkipBuild,
-    [string]$BinaryPath
+    [string]$BinaryPath,
+    [string]$TrayBinaryPath,
+    [string]$Version,
+    [switch]$RequireInstaller
 )
 
 Set-StrictMode -Version Latest
@@ -50,14 +53,17 @@ if (-not [System.IO.Path]::IsPathRooted($OutDir)) {
 if (-not $BinaryPath) {
     $BinaryPath = Join-Path $repoRoot "target\release\sudokooler.exe"
 }
+if (-not $TrayBinaryPath) {
+    $TrayBinaryPath = Join-Path $repoRoot "target\release\sudokooler-tray.exe"
+}
 
 if (-not $SkipBuild) {
-    Write-Host "[1/4] Building sudokooler release binary..."
+    Write-Host "[1/4] Building sudokooler release binaries..."
     Push-Location $repoRoot
     try {
-        cargo build --release
+        cargo build --release --bins
         if ($LASTEXITCODE -ne 0) {
-            throw "cargo build --release failed with exit code $LASTEXITCODE"
+            throw "cargo build --release --bins failed with exit code $LASTEXITCODE"
         }
     }
     finally {
@@ -69,6 +75,9 @@ if (-not $SkipBuild) {
 
 if (-not (Test-Path -LiteralPath $BinaryPath)) {
     throw "Release binary not found at '$BinaryPath'."
+}
+if (-not (Test-Path -LiteralPath $TrayBinaryPath)) {
+    throw "Release tray binary not found at '$TrayBinaryPath'."
 }
 
 $bundleName = "sudokooler-windows-x86_64"
@@ -116,15 +125,17 @@ try {
 
     Write-Host "[3/4] Staging bundle files into '$stageDir'..."
     Copy-Item -LiteralPath $BinaryPath -Destination (Join-Path $stageDir "sudokooler.exe") -Force
+    Copy-Item -LiteralPath $TrayBinaryPath -Destination (Join-Path $stageDir "sudokooler-tray.exe") -Force
     Copy-Item -LiteralPath (Join-Path $repoRoot "packaging\install-bundle.ps1") -Destination (Join-Path $stageDir "install.ps1") -Force
     Copy-Item -LiteralPath (Join-Path $repoRoot "packaging\uninstall-bundle.ps1") -Destination (Join-Path $stageDir "uninstall.ps1") -Force
+    Copy-Item -LiteralPath (Join-Path $repoRoot "LICENSE") -Destination (Join-Path $stageDir "LICENSE") -Force
     Copy-Item -LiteralPath (Join-Path $repoRoot "README.md") -Destination (Join-Path $stageDir "README.md") -Force
 
     $licenses = @"
 sudokooler Windows Release Bundle - Third-Party Licenses & Sources
 ====================================================================
 
-1. sudokooler (sudokooler.exe)
+1. sudokooler (sudokooler.exe, sudokooler-tray.exe)
    License: MIT
    Source:  https://github.com/BGW-10/sudokooler
 
@@ -141,6 +152,42 @@ sudokooler Windows Release Bundle - Third-Party Licenses & Sources
     Write-Host "[4/4] Creating archive '$zipPath'..."
     Compress-Archive -Path $stageDir -DestinationPath $zipPath -Force
     Write-Host "Bundle ready: $zipPath"
+
+    $appVersion = $Version
+    if (-not $appVersion) {
+        $cargoToml = Get-Content -LiteralPath (Join-Path $repoRoot "Cargo.toml") -Raw
+        if ($cargoToml -match '(?m)^version\s*=\s*"([^"]+)"') {
+            $appVersion = $Matches[1]
+        } else {
+            $appVersion = "0.1.0"
+        }
+    }
+
+    $isccCmd = Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1
+    if (-not $isccCmd) {
+        $defaultIscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+        if (Test-Path -LiteralPath $defaultIscc) {
+            $isccCmd = $defaultIscc
+        }
+    }
+
+    if ($isccCmd) {
+        $issPath = Join-Path $repoRoot "packaging\sudokooler.iss"
+        Write-Host "[5/5] Compiling Windows installer via Inno Setup ($isccCmd)..."
+        & $isccCmd "/DAppVersion=$appVersion" "/DStageDir=$stageDir" "/DOutputDir=$OutDir" $issPath
+        if ($LASTEXITCODE -ne 0) {
+            throw "Inno Setup compiler failed with exit code $LASTEXITCODE"
+        }
+        $setupPath = Join-Path $OutDir "sudokooler-setup.exe"
+        if (-not (Test-Path -LiteralPath $setupPath)) {
+            throw "Expected installer '$setupPath' was not generated."
+        }
+        Write-Host "Installer ready: $setupPath"
+    } elseif ($RequireInstaller) {
+        throw "Inno Setup compiler (iscc) not found, and -RequireInstaller was specified."
+    } else {
+        Write-Host "Note: Inno Setup (iscc) not found; skipping sudokooler-setup.exe (portable zip is ready)."
+    }
 }
 finally {
     $ProgressPreference = $prevProgress
