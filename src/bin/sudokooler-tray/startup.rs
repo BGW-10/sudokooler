@@ -82,7 +82,7 @@ mod win32 {
     use std::process::Command;
 
     use anyhow::{Context, Result, bail};
-    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Foundation::HANDLE;
     use windows::Win32::Security::{
         GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
     };
@@ -91,13 +91,11 @@ mod win32 {
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     use windows::core::PCWSTR;
 
+    use crate::winutil::{OwnedHandle, to_wide_null};
+
     use super::{TASK_NAME, build_task_xml};
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-    fn to_wide_null(s: &str) -> Vec<u16> {
-        s.encode_utf16().chain(std::iter::once(0)).collect()
-    }
 
     pub fn is_startup_enabled() -> bool {
         Command::new("schtasks.exe")
@@ -157,10 +155,11 @@ mod win32 {
 
     pub fn is_elevated() -> bool {
         let mut token = HANDLE::default();
-        // SAFETY: `GetCurrentProcess` returns a pseudo-handle; `token` is closed below.
+        // SAFETY: `GetCurrentProcess` returns a pseudo-handle; `token` is wrapped in `OwnedHandle`.
         if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }.is_err() {
             return false;
         }
+        let _token_guard = OwnedHandle(token);
         let mut elevation = TOKEN_ELEVATION::default();
         let mut returned_len = 0u32;
         // SAFETY: `token` is valid for `TOKEN_QUERY`; `elevation` matches `TokenElevation` size.
@@ -174,10 +173,6 @@ mod win32 {
             )
         }
         .is_ok();
-        // SAFETY: `token` was opened by `OpenProcessToken`.
-        unsafe {
-            let _ = CloseHandle(token);
-        }
         ok && elevation.TokenIsElevated != 0
     }
 

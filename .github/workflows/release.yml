@@ -18,7 +18,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Run tests
-        run: cargo test
+        run: cargo test --all-targets
 
       - name: Build release binaries
         run: cargo build --release --bins
@@ -51,21 +51,13 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Run tests
-        run: cargo test
+        run: cargo test --all-targets
 
       - name: Build release binary
         run: cargo build --release --bin sudokooler
 
       - name: Package Linux archive and Debian package
-        run: |
-          mkdir -p dist/sudokooler-linux-x86_64
-          cp target/release/sudokooler dist/sudokooler-linux-x86_64/
-          cp packaging/99-sudokooler.rules dist/sudokooler-linux-x86_64/
-          cp packaging/sudokooler.service dist/sudokooler-linux-x86_64/
-          cp LICENSE dist/sudokooler-linux-x86_64/
-          cp README.md dist/sudokooler-linux-x86_64/
-          tar -C dist -czf dist/sudokooler-linux-x86_64.tar.gz sudokooler-linux-x86_64
-          python3 packaging/bundle_deb.py --skip-build
+        run: python3 packaging/bundle_linux.py --skip-build
 
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v4

@@ -25,6 +25,18 @@ pub struct Telemetry {
     pub cpu_freq_mhz: u16,
 }
 
+/// Structured status of the active [`SensorProvider`] for UI and diagnostics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SensorStatus {
+    #[default]
+    Active,
+    PawnIoAmd,
+    PawnIoIntel,
+    ElevationRequired,
+    ModuleMissing,
+    DriverUnavailable,
+}
+
 /// Hardware telemetry backend interface.
 ///
 /// Go note: Rust traits work like Go interfaces, except types explicitly declare
@@ -32,6 +44,11 @@ pub struct Telemetry {
 pub trait SensorProvider {
     fn read(&mut self) -> Result<Telemetry>;
     fn backend_name(&self) -> &'static str;
+
+    /// Structured sensor backend status (for tray status and actions).
+    fn status(&self) -> SensorStatus {
+        SensorStatus::Active
+    }
 
     /// Optional diagnostic note when PawnIO is inactive (for tray status / diagnostics).
     fn status_note(&self) -> Option<&str> {

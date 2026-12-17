@@ -96,10 +96,11 @@ pub fn encode_packet(telemetry: &Telemetry, power_bar_max_w: u16, unit: TempUnit
     } else {
         0.0
     };
-    let (unit_flag, temp_val) = match unit {
-        TempUnit::C => (0x00u8, temp_c),
-        TempUnit::F => (0x01u8, temp_c * 9.0 / 5.0 + 32.0),
+    let unit_flag = match unit {
+        TempUnit::C => 0x00u8,
+        TempUnit::F => 0x01u8,
     };
+    let temp_val = unit.from_celsius(temp_c);
     pkt[10] = unit_flag;
     pkt[11..15].copy_from_slice(&temp_val.to_be_bytes());
 

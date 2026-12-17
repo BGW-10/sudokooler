@@ -7,7 +7,7 @@ A lightweight, open-source, cross-platform (Linux & Windows) daemon written in R
 | Model | VID | PID | Protocol | Status |
 | --- | --- | --- | --- | --- |
 | Sudokoo SK700V | `0x381C` | `0x0003` | `sk700v` | Verified & Enabled |
-| Other `0x381C` PIDs (`0x0001`, `0x0002`, `0x0004`, `0x0005`) | `0x381C` | `0x0001`–`0x0005` | `sk700v` (tentative) | Disabled / Unverified |
+| Other `0x381C` PIDs (`0x0001`, `0x0002`, `0x0004`, `0x0005`) | `0x381C` | `0x0001`–`0x0005` | — | Omitted / Unverified |
 
 > **Safety guardrail:** `sudokooler` strictly filters USB HID devices by `VID == 0x381C` and `enabled = true` drivers in `src/devices/`. Unverified PIDs remain disabled until captured and tested on physical hardware.
 
@@ -55,7 +55,7 @@ cargo build --release --bin sudokooler-tray
 
 ### Linux
 - Reads CPU temperature and power directly from `/sys/class/hwmon` (`k10temp`, `zenpower`, `coretemp`, `fam15h_power`) with `/sys/class/powercap/intel-rapl:0/energy_uj` fallback for wattage, `/proc/stat` for CPU usage, and `cpufreq`/`/proc/cpuinfo` for frequency—zero external runtime dependencies.
-- **Debian / Ubuntu (`.deb` package):** Download `sudokooler_<version>_amd64.deb` from [GitHub Releases](https://github.com/BGW-10/sudokooler/releases) (or build it locally with `python3 packaging/bundle_deb.py`) and install it—this automatically installs `sudokooler`, sets up udev rules, and enables the systemd service:
+- **Debian / Ubuntu (`.deb` package):** Download `sudokooler_<version>_amd64.deb` from [GitHub Releases](https://github.com/BGW-10/sudokooler/releases) (or build it locally with `python3 packaging/bundle_linux.py`) and install it—this automatically installs `sudokooler`, sets up udev rules, and enables the systemd service:
   ```bash
   sudo apt install ./sudokooler_*_amd64.deb
   ```
@@ -93,33 +93,10 @@ Prefer a portable zip without an installer? Download `sudokooler-windows-x86_64.
 
 > **Without PawnIO or elevation:** `sudokooler` still runs cleanly using Win32 PDH for live CPU usage and frequency, reporting `0.0°C` / `0W` for temperature and power.
 
-## Python Protocol Prototype
-
-A cleaned-up, standalone PEP 723 script ([python/sk700v_prototype.py](python/sk700v_prototype.py)) is included as a self-contained SK700V protocol reference and USB diagnostic tool. It requires no manual virtualenv setup when run with [`uv`](https://docs.astral.sh/uv/):
-
-```bash
-# Verify byte-for-byte parity with captured SK700V USB HID frames (also works with plain python3)
-uv run python/sk700v_prototype.py --self-test
-
-# Enumerate connected 0x381C HID interfaces
-uv run python/sk700v_prototype.py --list
-
-# Print encoded 64-byte sample packets without writing to USB
-uv run python/sk700v_prototype.py --dry-run --count 3
-
-# Decode a captured SK700V telemetry frame
-uv run python/sk700v_prototype.py --decode 106801090d010200281900423c00001013a10516
-
-# Send live sample frames to the SK700V (Ctrl+C sends Display OFF on exit)
-uv run python/sk700v_prototype.py --send
-uv run python/sk700v_prototype.py --off
-```
-
 ## Documentation
 
 - [Architecture Guide](docs/ARCHITECTURE.md) — data flow, module map, safety guardrails, and Go-to-Rust quick reference
 - [Adding a Protocol or Sensor Backend](docs/ADDING_A_PROTOCOL.md) — step-by-step expansion guide
-- [Rust for Go & Python Developers](docs/RUST_FOR_GO_DEVS.md) — walkthrough of the Rust syntax and idioms used in this repo
 
 ## AI Assistance Disclosure
 

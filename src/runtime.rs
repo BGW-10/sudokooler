@@ -12,9 +12,9 @@ use anyhow::Result;
 
 use crate::devices::{DeviceRegistry, TempUnit};
 use crate::hid::CoolerDevice;
-use crate::sensors::{SensorProvider, Telemetry, default_provider};
+use crate::sensors::{SensorProvider, SensorStatus, Telemetry, default_provider};
 
-const UNIT_PROFILE_DEFAULT: u8 = 0;
+const UNIT_DEVICE_DEFAULT: u8 = 0;
 const UNIT_CELSIUS: u8 = 1;
 const UNIT_FAHRENHEIT: u8 = 2;
 
@@ -34,12 +34,12 @@ impl Default for RuntimeControl {
 }
 
 impl RuntimeControl {
-    /// Creates a new active (unpaused, profile-default unit) control handle.
+    /// Creates a new active (unpaused, device-default unit) control handle.
     pub fn new() -> Self {
         Self {
             running: Arc::new(AtomicBool::new(true)),
             paused: Arc::new(AtomicBool::new(false)),
-            temp_unit_override: Arc::new(AtomicU8::new(UNIT_PROFILE_DEFAULT)),
+            temp_unit_override: Arc::new(AtomicU8::new(UNIT_DEVICE_DEFAULT)),
         }
     }
 
@@ -63,7 +63,7 @@ impl RuntimeControl {
         self.paused.store(paused, Ordering::SeqCst);
     }
 
-    /// Returns the live temperature unit override, or `None` to use the profile default.
+    /// Returns the live temperature unit override, or `None` to use the device default.
     pub fn temp_unit_override(&self) -> Option<TempUnit> {
         match self.temp_unit_override.load(Ordering::SeqCst) {
             UNIT_CELSIUS => Some(TempUnit::C),
@@ -75,7 +75,7 @@ impl RuntimeControl {
     /// Sets or clears the live temperature unit override.
     pub fn set_temp_unit_override(&self, unit: Option<TempUnit>) {
         let encoded = match unit {
-            None => UNIT_PROFILE_DEFAULT,
+            None => UNIT_DEVICE_DEFAULT,
             Some(TempUnit::C) => UNIT_CELSIUS,
             Some(TempUnit::F) => UNIT_FAHRENHEIT,
         };
@@ -109,6 +109,7 @@ impl Default for RuntimeConfig {
 pub enum RuntimeEvent {
     Started {
         backend: &'static str,
+        status: SensorStatus,
         status_note: Option<String>,
     },
     Connected {
@@ -214,6 +215,7 @@ where
 {
     on_event(RuntimeEvent::Started {
         backend: sensors.backend_name(),
+        status: sensors.status(),
         status_note: sensors.status_note().map(str::to_owned),
     });
 
@@ -338,6 +340,19 @@ mod tests {
         reading: Telemetry,
     }
 
+    impl MockSensors {
+        fn new(cpu_temp_c: f32, cpu_usage_pct: u8, cpu_power_w: u16, cpu_freq_mhz: u16) -> Self {
+            Self {
+                reading: Telemetry {
+                    cpu_temp_c,
+                    cpu_usage_pct,
+                    cpu_power_w,
+                    cpu_freq_mhz,
+                },
+            }
+        }
+    }
+
     impl SensorProvider for MockSensors {
         fn read(&mut self) -> Result<Telemetry> {
             Ok(self.reading)
@@ -358,8 +373,17 @@ mod tests {
     struct MockDevice {
         unit: TempUnit,
         fail_after: Option<usize>,
-        writes: usize,
         state: Rc<RefCell<MockDeviceState>>,
+    }
+
+    impl MockDevice {
+        fn new(state: &Rc<RefCell<MockDeviceState>>, fail_after: Option<usize>) -> Self {
+            Self {
+                unit: TempUnit::C,
+                fail_after,
+                state: Rc::clone(state),
+            }
+        }
     }
 
     impl DisplayTransport for MockDevice {
@@ -394,7 +418,6 @@ mod tests {
             {
                 return Err(anyhow!("simulated USB write error"));
             }
-            let _ = self.writes;
             state.sent_units.push(self.unit);
             Ok(())
         }
@@ -414,14 +437,7 @@ mod tests {
 
     #[test]
     fn streams_telemetry_and_shuts_down_cleanly() {
-        let mut sensors = MockSensors {
-            reading: Telemetry {
-                cpu_temp_c: 47.0,
-                cpu_usage_pct: 16,
-                cpu_power_w: 40,
-                cpu_freq_mhz: 5025,
-            },
-        };
+        let mut sensors = MockSensors::new(47.0, 16, 40, 5025);
         let state = Rc::new(RefCell::new(MockDeviceState::default()));
         let control = RuntimeControl::new();
         let mut events = Vec::new();
@@ -430,12 +446,7 @@ mod tests {
             &mut sensors,
             || {
                 state.borrow_mut().opens += 1;
-                Ok(Some(MockDevice {
-                    unit: TempUnit::C,
-                    fail_after: None,
-                    writes: 0,
-                    state: Rc::clone(&state),
-                }))
+                Ok(Some(MockDevice::new(&state, None)))
             },
             &fast_config(2),
             &control,
@@ -452,28 +463,14 @@ mod tests {
 
     #[test]
     fn applies_and_clears_live_temp_unit_override() {
-        let mut sensors = MockSensors {
-            reading: Telemetry {
-                cpu_temp_c: 50.0,
-                cpu_usage_pct: 20,
-                cpu_power_w: 55,
-                cpu_freq_mhz: 4800,
-            },
-        };
+        let mut sensors = MockSensors::new(50.0, 20, 55, 4800);
         let state = Rc::new(RefCell::new(MockDeviceState::default()));
         let control = RuntimeControl::new();
         let mut tick = 0usize;
 
         run_loop_with(
             &mut sensors,
-            || {
-                Ok(Some(MockDevice {
-                    unit: TempUnit::C,
-                    fail_after: None,
-                    writes: 0,
-                    state: Rc::clone(&state),
-                }))
-            },
+            || Ok(Some(MockDevice::new(&state, None))),
             &fast_config(3),
             &control,
             |ev| {
@@ -497,14 +494,7 @@ mod tests {
 
     #[test]
     fn pause_shuts_down_display_and_resume_reconnects() {
-        let mut sensors = MockSensors {
-            reading: Telemetry {
-                cpu_temp_c: 45.0,
-                cpu_usage_pct: 10,
-                cpu_power_w: 30,
-                cpu_freq_mhz: 4000,
-            },
-        };
+        let mut sensors = MockSensors::new(45.0, 10, 30, 4000);
         let state = Rc::new(RefCell::new(MockDeviceState::default()));
         let control = RuntimeControl::new();
         let mut events = Vec::new();
@@ -514,12 +504,7 @@ mod tests {
             &mut sensors,
             || {
                 state.borrow_mut().opens += 1;
-                Ok(Some(MockDevice {
-                    unit: TempUnit::C,
-                    fail_after: None,
-                    writes: 0,
-                    state: Rc::clone(&state),
-                }))
+                Ok(Some(MockDevice::new(&state, None)))
             },
             &fast_config(2),
             &control,
@@ -543,14 +528,7 @@ mod tests {
 
     #[test]
     fn write_error_drops_device_and_reconnects() {
-        let mut sensors = MockSensors {
-            reading: Telemetry {
-                cpu_temp_c: 48.0,
-                cpu_usage_pct: 25,
-                cpu_power_w: 60,
-                cpu_freq_mhz: 4900,
-            },
-        };
+        let mut sensors = MockSensors::new(48.0, 25, 60, 4900);
         let state = Rc::new(RefCell::new(MockDeviceState::default()));
         let control = RuntimeControl::new();
         let mut events = Vec::new();
@@ -561,12 +539,8 @@ mod tests {
             || {
                 attempt += 1;
                 state.borrow_mut().opens += 1;
-                Ok(Some(MockDevice {
-                    unit: TempUnit::C,
-                    fail_after: if attempt == 1 { Some(0) } else { None },
-                    writes: 0,
-                    state: Rc::clone(&state),
-                }))
+                let fail_after = (attempt == 1).then_some(0);
+                Ok(Some(MockDevice::new(&state, fail_after)))
             },
             &fast_config(1),
             &control,

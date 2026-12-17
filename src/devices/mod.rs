@@ -28,6 +28,16 @@ pub enum TempUnit {
     F,
 }
 
+impl TempUnit {
+    /// Converts a temperature in degrees Celsius into this display unit.
+    pub fn from_celsius(self, temp_c: f32) -> f32 {
+        match self {
+            Self::C => temp_c,
+            Self::F => temp_c * 9.0 / 5.0 + 32.0,
+        }
+    }
+}
+
 /// Static hardware & USB HID descriptor specification for a Sudokoo cooler model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DeviceSpec {
@@ -150,10 +160,7 @@ impl DeviceRegistry {
             }
 
             if spec.enabled && !enabled_pids.insert(spec.pid) {
-                bail!(
-                    "duplicate enabled device profile for PID 0x{:04X}",
-                    spec.pid
-                );
+                bail!("duplicate enabled device driver for PID 0x{:04X}", spec.pid);
             }
         }
 
@@ -245,7 +252,7 @@ mod tests {
         assert!(sk700v.spec().verified);
         assert_eq!(sk700v.spec().report_length, 64);
 
-        // Unverified 0x381C PIDs must not be enabled or present as guessed profiles.
+        // Unverified 0x381C PIDs must not be enabled or present as guessed drivers.
         for unverified_pid in [0x0001u16, 0x0002, 0x0004, 0x0005] {
             assert!(
                 registry.find_enabled_by_pid(unverified_pid).is_none(),

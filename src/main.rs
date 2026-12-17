@@ -77,7 +77,7 @@ fn main() -> Result<()> {
     cmd_run_daemon(&registry, interval, cli.count, &control)
 }
 
-/// Prints every connected Sudokoo (`VID == 0x381C`) HID interface and its matching profile status.
+/// Prints every connected Sudokoo (`VID == 0x381C`) HID interface and its matching driver status.
 fn cmd_list_devices(registry: &DeviceRegistry, json: bool) -> Result<()> {
     let devices = list_sudokoo_devices(registry)?;
     if json {
@@ -94,7 +94,7 @@ fn cmd_list_devices(registry: &DeviceRegistry, json: bool) -> Result<()> {
         devices.len()
     );
     for (idx, dev) in devices.iter().enumerate() {
-        let profile_status = match (&dev.matched_profile, dev.enabled) {
+        let driver_status = match (&dev.matched_profile, dev.enabled) {
             (Some(name), true) => format!("matched: {name} [enabled]"),
             (Some(name), false) => format!("matched: {name} [disabled / unverified]"),
             (None, _) => "unrecognized PID".to_string(),
@@ -105,7 +105,7 @@ fn cmd_list_devices(registry: &DeviceRegistry, json: bool) -> Result<()> {
             format!(" mfg='{}'", dev.manufacturer)
         };
         println!(
-            "  [{idx}] {:04X}:{:04X} iface={} usage_page=0x{:04X} usage=0x{:04X}{} product='{}' ({profile_status})\n       path={}",
+            "  [{idx}] {:04X}:{:04X} iface={} usage_page=0x{:04X} usage=0x{:04X}{} product='{}' ({driver_status})\n       path={}",
             dev.vid,
             dev.pid,
             dev.interface_number,

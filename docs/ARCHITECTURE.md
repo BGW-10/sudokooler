@@ -20,7 +20,9 @@
 
 | Path | Responsibility |
 | --- | --- |
+| `src/lib.rs` | Library crate root re-exporting `devices`, `hid`, `runtime`, and `sensors` |
 | `src/main.rs` | `clap` CLI (`--list-devices`, `--dry-run`, `--json`, `--interval-ms`, `--count`), `Ctrl+C` shutdown |
+| `src/bin/sudokooler-tray/` | Native Win32 system tray companion (`tray`, `state`, `icon`, `settings`, `startup`, `winutil`) |
 | `src/runtime.rs` | Shared reconnect-aware polling loop, `RuntimeControl` (stop, pause/resume, live unit override), and `RuntimeEvent` stream |
 | `src/devices/mod.rs` | `DeviceRegistry`, `DeviceSpec`, `DeviceDriver` trait, `BUILTIN_DRIVERS`, and USB safety validator |
 | `src/devices/sk700v.rs` | `Sk700vDriver` hardware spec, init/shutdown frames, checksum calculator, and byte-for-byte capture unit tests |
@@ -28,7 +30,6 @@
 | `src/sensors/mod.rs` | `Telemetry` data contract, `SensorProvider` trait, and `default_provider()` OS factory |
 | `src/sensors/windows.rs` | Standalone Windows provider (`WindowsSensors`) using Win32 PDH + PawnIO (`AMDFamily17.bin` / `IntelMSR.bin`) |
 | `src/sensors/linux.rs` | Zero-dependency Linux provider (`LinuxSensors`) reading `/sys/class/hwmon`, `powercap`, `/proc/stat`, and `cpufreq` |
-| `python/sk700v_prototype.py` | Standalone PEP 723 (`uv run`) SK700V reference implementation and diagnostic/decoder CLI |
 
 ## Core Design Principles
 
@@ -37,7 +38,7 @@
    - **Devices (`DeviceDriver` + `BUILTIN_DRIVERS`):** Each cooler model owns its `DeviceSpec`, init/shutdown packets, and `encode_telemetry()` implementation in one self-contained module. Returning `Vec<Vec<u8>>` allows single-frame segmented displays (`SK700V`) and future multi-packet LCD transfers to share one interface.
 2. **Hardware Safety Allowlisting:**
    - `DeviceRegistry::validate()` rejects any driver whose `vid != 0x381C` or whose control frames fail validation.
-   - `CoolerDevice::open_first()` only opens devices matching `VID == 0x381C` and an `enabled = true` profile.
+   - `CoolerDevice::open_first()` only opens devices matching `VID == 0x381C` and an `enabled = true` driver.
 3. **Synchronous & Reconnect-Safe:**
    - No `tokio` or async runtime—just a 1 Hz blocking loop with `sleep_interruptible` (100 ms granularity for fast `Ctrl+C` exit).
    - USB write failures drop `CoolerDevice` (closing the OS handle via RAII `Drop`) and retry every 2 seconds without panicking.
@@ -46,8 +47,8 @@
 
 | Go Concept | Rust Equivalent in `sudokooler` |
 | --- | --- |
-| Interface + constructor | `trait SensorProvider` / `trait DisplayProtocol` + `Box<dyn ...>` factory |
+| Interface + constructor | `trait SensorProvider` / `trait DeviceDriver` + `Box<dyn SensorProvider>` / `BUILTIN_DRIVERS` |
 | `(T, error)` + `if err != nil` | `anyhow::Result<T>` + `?` propagation |
 | `defer handle.Close()` | `impl Drop for OwnedHandle` / `PdhQuery` / `HidDevice` (RAII) |
-| Read-only pointer / slice arg | Borrowed reference (`&DeviceProfile`, `&[u8]`) |
+| Read-only pointer / slice arg | Borrowed reference (`&DeviceSpec`, `&[u8]`) |
 | `atomic.Bool` + signal channel | `Arc<AtomicBool>` shared with `ctrlc::set_handler` |

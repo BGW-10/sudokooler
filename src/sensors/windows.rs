@@ -39,7 +39,7 @@ use windows::Win32::System::Performance::{
 use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
 use windows::core::PCWSTR;
 
-use super::{SensorProvider, Telemetry};
+use super::{SensorProvider, SensorStatus, Telemetry};
 
 const PAWNIO_DEVICE_PATH: &str = r"\\?\GLOBALROOT\Device\PawnIO";
 const ACCESS_PCI_MUTEX_NAME: &str = r"Global\Access_PCI";
@@ -65,7 +65,7 @@ const INTEL_MSR_PKG_ENERGY_STAT: u64 = 0x0000_0611;
 const DEFAULT_INTEL_TJ_MAX_C: f32 = 100.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CpuVendor {
+enum CpuVendor {
     Amd,
     Intel,
     Other,
@@ -90,6 +90,7 @@ enum PawnIoBackend {
         rapl: Option<RaplState>,
     },
     Inactive {
+        status: SensorStatus,
         reason: String,
         warned: bool,
     },
@@ -108,7 +109,8 @@ impl WindowsSensors {
         let pdh = PdhCpuCounters::new()?;
         let pawnio = match init_pawnio() {
             Ok((handle, cpu, rapl)) => PawnIoBackend::Active { handle, cpu, rapl },
-            Err(reason) => PawnIoBackend::Inactive {
+            Err((status, reason)) => PawnIoBackend::Inactive {
+                status,
                 reason,
                 warned: false,
             },
@@ -132,28 +134,19 @@ impl SensorProvider for WindowsSensors {
                             .map(decode_amd_tctl_c)
                             .unwrap_or(0.0)
                     }
-                    PawnIoCpu::Intel { tj_max_c } => {
-                        execute(handle, "ioctl_read_msr", &[INTEL_MSR_PKG_THERM_STATUS], 1)
-                            .ok()
-                            .and_then(|out| out.first().copied())
-                            .map(|raw| decode_intel_pkg_temp_c(raw, tj_max_c))
-                            .or_else(|| {
-                                execute(handle, "ioctl_read_msr", &[INTEL_MSR_THERM_STATUS], 1)
-                                    .ok()
-                                    .and_then(|out| out.first().copied())
-                                    .and_then(|raw| decode_intel_core_temp_c(raw, tj_max_c))
-                            })
-                            .unwrap_or(0.0)
-                    }
+                    PawnIoCpu::Intel { tj_max_c } => read_msr(handle, INTEL_MSR_PKG_THERM_STATUS)
+                        .map(|raw| decode_intel_pkg_temp_c(raw, tj_max_c))
+                        .or_else(|| {
+                            read_msr(handle, INTEL_MSR_THERM_STATUS)
+                                .and_then(|raw| decode_intel_core_temp_c(raw, tj_max_c))
+                        })
+                        .unwrap_or(0.0),
                 };
 
                 let power_w = rapl
                     .as_mut()
                     .and_then(|state| {
-                        let now_raw = execute(handle, "ioctl_read_msr", &[state.energy_msr], 1)
-                            .ok()?
-                            .into_iter()
-                            .next()?;
+                        let now_raw = read_msr(handle, state.energy_msr)?;
                         let now_at = Instant::now();
                         let elapsed = now_at.duration_since(state.prev_at).as_secs_f64();
                         let watts = decode_rapl_watts(
@@ -172,7 +165,7 @@ impl SensorProvider for WindowsSensors {
 
                 (temp_c, power_w)
             }
-            PawnIoBackend::Inactive { reason, warned } => {
+            PawnIoBackend::Inactive { reason, warned, .. } => {
                 if !*warned {
                     *warned = true;
                     eprintln!(
@@ -202,6 +195,20 @@ impl SensorProvider for WindowsSensors {
                 ..
             } => "windows (PawnIO IntelMSR + Win32 PDH)",
             PawnIoBackend::Inactive { .. } => "windows (Win32 PDH only)",
+        }
+    }
+
+    fn status(&self) -> SensorStatus {
+        match &self.pawnio {
+            PawnIoBackend::Active {
+                cpu: PawnIoCpu::Amd,
+                ..
+            } => SensorStatus::PawnIoAmd,
+            PawnIoBackend::Active {
+                cpu: PawnIoCpu::Intel { .. },
+                ..
+            } => SensorStatus::PawnIoIntel,
+            PawnIoBackend::Inactive { status, .. } => *status,
         }
     }
 
@@ -365,7 +372,8 @@ fn read_pdh_double(counter: PDH_HCOUNTER) -> Option<f64> {
 
 // ------------------------------------------------------------------- PawnIO --
 
-fn init_pawnio() -> std::result::Result<(OwnedHandle, PawnIoCpu, Option<RaplState>), String> {
+fn init_pawnio()
+-> std::result::Result<(OwnedHandle, PawnIoCpu, Option<RaplState>), (SensorStatus, String)> {
     let handle = open_pawnio_device()?;
     let (module_filename, cpu_kind, pwr_unit_msr, energy_msr) = match detect_cpu_vendor() {
         CpuVendor::Amd => (
@@ -380,23 +388,37 @@ fn init_pawnio() -> std::result::Result<(OwnedHandle, PawnIoCpu, Option<RaplStat
             INTEL_MSR_RAPL_PWR_UNIT,
             INTEL_MSR_PKG_ENERGY_STAT,
         ),
-        CpuVendor::Other => return Err("unsupported CPU vendor for PawnIO".to_string()),
+        CpuVendor::Other => {
+            return Err((
+                SensorStatus::DriverUnavailable,
+                "unsupported CPU vendor for PawnIO".to_string(),
+            ));
+        }
     };
 
     let module_path = find_module(module_filename).ok_or_else(|| {
-        format!("signed PawnIO module ({module_filename}) not found in standard paths")
+        (
+            SensorStatus::ModuleMissing,
+            format!("signed PawnIO module ({module_filename}) not found in standard paths"),
+        )
     })?;
-    let blob = fs::read(&module_path)
-        .map_err(|e| format!("failed to read '{}': {e}", module_path.display()))?;
-    load_binary(&handle, &blob)
-        .map_err(|e| format!("failed to load '{}': {e:#}", module_path.display()))?;
+    let blob = fs::read(&module_path).map_err(|e| {
+        (
+            SensorStatus::DriverUnavailable,
+            format!("failed to read '{}': {e}", module_path.display()),
+        )
+    })?;
+    load_binary(&handle, &blob).map_err(|e| {
+        (
+            SensorStatus::DriverUnavailable,
+            format!("failed to load '{}': {e:#}", module_path.display()),
+        )
+    })?;
 
     let cpu = match cpu_kind {
         CpuVendor::Amd => PawnIoCpu::Amd,
         CpuVendor::Intel => {
-            let tj_max_c = execute(&handle, "ioctl_read_msr", &[INTEL_MSR_TEMP_TARGET], 1)
-                .ok()
-                .and_then(|out| out.first().copied())
+            let tj_max_c = read_msr(&handle, INTEL_MSR_TEMP_TARGET)
                 .and_then(decode_intel_tj_max_c)
                 .unwrap_or(DEFAULT_INTEL_TJ_MAX_C);
             PawnIoCpu::Intel { tj_max_c }
@@ -408,7 +430,7 @@ fn init_pawnio() -> std::result::Result<(OwnedHandle, PawnIoCpu, Option<RaplStat
     Ok((handle, cpu, rapl))
 }
 
-fn open_pawnio_device() -> std::result::Result<OwnedHandle, String> {
+fn open_pawnio_device() -> std::result::Result<OwnedHandle, (SensorStatus, String)> {
     let wide = to_wide_null(PAWNIO_DEVICE_PATH);
     // SAFETY: `wide` is a NUL-terminated UTF-16 path that lives across `CreateFileW`.
     let handle = unsafe {
@@ -425,11 +447,18 @@ fn open_pawnio_device() -> std::result::Result<OwnedHandle, String> {
 
     match handle {
         Ok(h) if !h.is_invalid() => Ok(OwnedHandle(h)),
-        Ok(_) => Err("PawnIO returned an invalid handle".to_string()),
-        Err(err) if err.code() == ERROR_ACCESS_DENIED.to_hresult() => {
-            Err("access denied opening PawnIO (run as Administrator)".to_string())
-        }
-        Err(err) => Err(format!("PawnIO driver unavailable ({})", err.message())),
+        Ok(_) => Err((
+            SensorStatus::DriverUnavailable,
+            "PawnIO returned an invalid handle".to_string(),
+        )),
+        Err(err) if err.code() == ERROR_ACCESS_DENIED.to_hresult() => Err((
+            SensorStatus::ElevationRequired,
+            "access denied opening PawnIO (run as Administrator)".to_string(),
+        )),
+        Err(err) => Err((
+            SensorStatus::DriverUnavailable,
+            format!("PawnIO driver unavailable ({})", err.message()),
+        )),
     }
 }
 
@@ -445,7 +474,7 @@ fn detect_cpu_vendor() -> CpuVendor {
     }
 }
 
-pub(crate) fn parse_cpu_vendor(ebx: u32, edx: u32, ecx: u32) -> CpuVendor {
+fn parse_cpu_vendor(ebx: u32, edx: u32, ecx: u32) -> CpuVendor {
     let mut vendor = [0u8; 12];
     vendor[0..4].copy_from_slice(&ebx.to_le_bytes());
     vendor[4..8].copy_from_slice(&edx.to_le_bytes());
@@ -536,17 +565,18 @@ fn execute(handle: &OwnedHandle, fn_name: &str, args: &[u64], out_len: usize) ->
     Ok(out)
 }
 
-fn init_rapl(handle: &OwnedHandle, pwr_unit_msr: u64, energy_msr: u64) -> Option<RaplState> {
-    let pwr_unit = execute(handle, "ioctl_read_msr", &[pwr_unit_msr], 1)
+fn read_msr(handle: &OwnedHandle, msr: u64) -> Option<u64> {
+    execute(handle, "ioctl_read_msr", &[msr], 1)
         .ok()?
         .into_iter()
-        .next()?;
+        .next()
+}
+
+fn init_rapl(handle: &OwnedHandle, pwr_unit_msr: u64, energy_msr: u64) -> Option<RaplState> {
+    let pwr_unit = read_msr(handle, pwr_unit_msr)?;
     let energy_unit_exp = ((pwr_unit >> 8) & 0x1F) as i32;
     let energy_unit_j = 0.5_f64.powi(energy_unit_exp);
-    let prev_energy_raw = execute(handle, "ioctl_read_msr", &[energy_msr], 1)
-        .ok()?
-        .into_iter()
-        .next()?;
+    let prev_energy_raw = read_msr(handle, energy_msr)?;
     Some(RaplState {
         energy_msr,
         energy_unit_j,
@@ -594,7 +624,7 @@ impl Drop for PciMutexGuard {
     }
 }
 
-pub(crate) fn build_execute_input(fn_name: &str, args: &[u64]) -> Vec<u8> {
+fn build_execute_input(fn_name: &str, args: &[u64]) -> Vec<u8> {
     let mut buf = vec![0u8; FN_NAME_LENGTH + std::mem::size_of_val(args)];
     let name_bytes = fn_name.as_bytes();
     let copy_len = name_bytes.len().min(FN_NAME_LENGTH - 1);
@@ -607,7 +637,7 @@ pub(crate) fn build_execute_input(fn_name: &str, args: &[u64]) -> Vec<u8> {
 }
 
 /// Decodes `SMU::THM::THM_TCON_CUR_TMP` (`0x00059800`) into °C.
-pub(crate) fn decode_amd_tctl_c(raw_smn: u64) -> f32 {
+fn decode_amd_tctl_c(raw_smn: u64) -> f32 {
     let raw = raw_smn as u32;
     let cur_temp = (raw >> 21) & 0x7FF;
     let range_sel = (raw >> 19) & 0x1;
@@ -619,25 +649,25 @@ pub(crate) fn decode_amd_tctl_c(raw_smn: u64) -> f32 {
 }
 
 /// Decodes `MSR_IA32_TEMPERATURE_TARGET` (`0x1A2`, bits `[23:16]`) into `TjMax` °C.
-pub(crate) fn decode_intel_tj_max_c(raw_msr: u64) -> Option<f32> {
+fn decode_intel_tj_max_c(raw_msr: u64) -> Option<f32> {
     let tj_max = (raw_msr >> 16) & 0xFF;
     (50..=150).contains(&tj_max).then_some(tj_max as f32)
 }
 
 /// Decodes `MSR_IA32_PACKAGE_THERM_STATUS` (`0x1B1`, bits `[22:16]`) into °C.
-pub(crate) fn decode_intel_pkg_temp_c(raw_msr: u64, tj_max_c: f32) -> f32 {
+fn decode_intel_pkg_temp_c(raw_msr: u64, tj_max_c: f32) -> f32 {
     let delta = ((raw_msr >> 16) & 0x7F) as f32;
     (tj_max_c - delta).clamp(0.0, 150.0)
 }
 
 /// Decodes `MSR_IA32_THERM_STATUS` (`0x19C`, bit 31 valid, bits `[22:16]`) into °C.
-pub(crate) fn decode_intel_core_temp_c(raw_msr: u64, tj_max_c: f32) -> Option<f32> {
+fn decode_intel_core_temp_c(raw_msr: u64, tj_max_c: f32) -> Option<f32> {
     let valid = (raw_msr & (1u64 << 31)) != 0;
     valid.then(|| decode_intel_pkg_temp_c(raw_msr, tj_max_c))
 }
 
 /// Computes package wattage from consecutive 32-bit `MSR_PKG_ENERGY_STATUS` samples.
-pub(crate) fn decode_rapl_watts(
+fn decode_rapl_watts(
     prev_raw: u64,
     now_raw: u64,
     energy_unit_j: f64,

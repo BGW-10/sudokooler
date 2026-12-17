@@ -9,7 +9,11 @@ mod settings;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod startup;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod state;
+#[cfg(windows)]
 mod tray;
+#[cfg(windows)]
+mod winutil;
 
 #[cfg(windows)]
 use std::time::Duration;
@@ -31,6 +35,14 @@ struct TrayCli {
     /// Wait briefly for a previous instance to exit before acquiring the single-instance lock.
     #[arg(long, hide = true)]
     replace: bool,
+
+    /// Register the Windows logon Scheduled Task for this executable and exit (used by the installer).
+    #[arg(long, hide = true, conflicts_with = "uninstall_startup")]
+    install_startup: bool,
+
+    /// Remove the Windows logon Scheduled Task and exit (used by the installer/uninstaller).
+    #[arg(long, hide = true, conflicts_with = "install_startup")]
+    uninstall_startup: bool,
 }
 
 fn main() -> Result<()> {
@@ -40,6 +52,12 @@ fn main() -> Result<()> {
     {
         use anyhow::Context;
         use sudokooler::devices::DeviceRegistry;
+
+        if cli.install_startup || cli.uninstall_startup {
+            let exe =
+                std::env::current_exe().context("cannot determine current executable path")?;
+            return startup::set_startup_enabled(cli.install_startup, &exe);
+        }
 
         let registry =
             DeviceRegistry::builtin().context("failed to load Sudokoo device registry")?;
