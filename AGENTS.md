@@ -4,7 +4,9 @@
 
 ## Module Architecture
 
-- `src/main.rs` — CLI entrypoint (`clap`) supporting `--list-devices`, `--dry-run`, `--config <PATH>`, `--interval-ms`, `--count`, and the default 1 Hz polling loop with `Ctrl+C` shutdown.
+- `src/lib.rs` — Library crate root re-exporting `config`, `hid`, `runtime`, and `sensors` for reuse by desktop frontends and external Rust tools.
+- `src/main.rs` — CLI entrypoint (`clap`) supporting `--list-devices`, `--dry-run`, `--json`, `--config <PATH>`, `--interval-ms`, `--count`, and the default 1 Hz polling loop with `Ctrl+C` shutdown.
+- `src/runtime.rs` — Shared, reconnect-aware display polling loop (`run_loop` / `run_loop_with`), `RuntimeControl` (stop, pause/resume, live `°C`/`°F` unit override), and `RuntimeEvent` stream.
 - `src/config.rs` — Declarative TOML loader and validator (`profiles/default_devices.toml` embedded via `include_str!`, with optional `--config` file override).
 - `src/hid/protocol/mod.rs` — `DisplayProtocol` trait, `for_protocol()` factory, and shared USB HID framing helpers (`pad_report`, `decode_hex_packet`, `format_hex`).
 - `src/hid/protocol/sk700v.rs` — `Sk700vProtocol` implementation, checksum calculation (`compute_checksum`), and 64-byte encoder (`encode_packet`). Covered by unit tests asserting byte-for-byte parity with captured SK700V USB HID frames.

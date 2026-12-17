@@ -24,11 +24,13 @@ cargo build --release
 ### CLI Usage
 
 ```bash
-# List detected Sudokoo (VID 0x381C) USB HID interfaces
+# List detected Sudokoo (VID 0x381C) USB HID interfaces (add --json for JSON array)
 sudokooler --list-devices
+sudokooler --list-devices --json
 
-# Sample sensors and print 64-byte hex packets without writing to USB
+# Sample sensors and print 64-byte hex packets without writing to USB (add --json for NDJSON)
 sudokooler --dry-run --count 3
+sudokooler --dry-run --count 3 --json
 
 # Run the 1 Hz polling daemon (Ctrl+C sends display-off packet and exits cleanly)
 sudokooler
