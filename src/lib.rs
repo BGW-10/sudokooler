@@ -8,3 +8,6 @@ pub mod devices;
 pub mod hid;
 pub mod runtime;
 pub mod sensors;
+
+#[cfg(windows)]
+mod winutil;

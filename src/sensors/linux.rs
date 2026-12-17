@@ -15,16 +15,13 @@ use anyhow::{Context, Result};
 
 use super::{SensorProvider, Telemetry};
 
-const PREFERRED_TEMP_DRIVERS: &[&str] = &["k10temp", "zenpower", "coretemp", "fam15h_power"];
+const PREFERRED_HWMON_DRIVERS: &[&str] = &["k10temp", "zenpower", "coretemp", "fam15h_power"];
 
 /// Native Linux [`SensorProvider`] backed by `/sys/class/hwmon`, `powercap`, and `/proc/stat`.
 pub struct LinuxSensors {
     temp_input: Option<PathBuf>,
     power_input: Option<PathBuf>,
-    rapl_energy_input: Option<PathBuf>,
-    rapl_max_energy_uj: u64,
-    prev_energy_uj: Option<u64>,
-    prev_energy_at: Option<Instant>,
+    rapl: Option<RaplState>,
     prev_idle_ticks: u64,
     prev_total_ticks: u64,
 }
@@ -33,15 +30,12 @@ impl LinuxSensors {
     /// Discovers sysfs sensor paths and captures initial `/proc/stat` and RAPL baselines.
     pub fn new() -> Result<Self> {
         let (temp_input, power_input) = discover_hwmon_paths();
-        let (rapl_energy_input, rapl_max_energy_uj) = discover_rapl_path();
+        let rapl_path = discover_rapl_path();
 
         let (prev_idle_ticks, prev_total_ticks) =
             read_proc_stat_totals().context("failed to read initial /proc/stat CPU ticks")?;
 
-        let prev_energy_uj = rapl_energy_input
-            .as_deref()
-            .and_then(|p| read_u64_file(p).ok());
-        let prev_energy_at = prev_energy_uj.map(|_| Instant::now());
+        let rapl = rapl_path.map(|(path, max_uj)| RaplState::new(path, max_uj));
 
         // Brief baseline sleep so the very first `read()` yields non-zero CPU % and RAPL deltas.
         std::thread::sleep(Duration::from_millis(100));
@@ -49,10 +43,7 @@ impl LinuxSensors {
         Ok(Self {
             temp_input,
             power_input,
-            rapl_energy_input,
-            rapl_max_energy_uj,
-            prev_energy_uj,
-            prev_energy_at,
+            rapl,
             prev_idle_ticks,
             prev_total_ticks,
         })
@@ -72,19 +63,10 @@ impl LinuxSensors {
             return 0;
         };
 
-        let delta_total = total.saturating_sub(self.prev_total_ticks);
-        let delta_idle = idle.saturating_sub(self.prev_idle_ticks);
-
+        let usage = usage_pct(self.prev_idle_ticks, self.prev_total_ticks, idle, total);
         self.prev_idle_ticks = idle;
         self.prev_total_ticks = total;
-
-        if delta_total == 0 {
-            return 0;
-        }
-        let busy = delta_total.saturating_sub(delta_idle);
-        ((busy as f64 / delta_total as f64) * 100.0)
-            .round()
-            .clamp(0.0, 100.0) as u8
+        usage
     }
 
     /// Computes package wattage from hwmon power inputs or RAPL energy-counter deltas.
@@ -99,41 +81,63 @@ impl LinuxSensors {
         }
 
         // Fall back to `intel-rapl:0` cumulative energy (µJ) divided by elapsed time.
-        let Some(rapl_path) = self.rapl_energy_input.as_deref() else {
-            return 0;
-        };
-        let Ok(now_uj) = read_u64_file(rapl_path) else {
+        self.rapl.as_mut().map_or(0, RaplState::read_power_w)
+    }
+}
+
+fn usage_pct(prev_idle: u64, prev_total: u64, idle: u64, total: u64) -> u8 {
+    let delta_total = total.saturating_sub(prev_total);
+    if delta_total == 0 {
+        return 0;
+    }
+    let busy = delta_total.saturating_sub(idle.saturating_sub(prev_idle));
+    ((busy as f64 / delta_total as f64) * 100.0)
+        .round()
+        .clamp(0.0, 100.0) as u8
+}
+
+struct RaplState {
+    path: PathBuf,
+    max_uj: u64,
+    previous: Option<(u64, Instant)>,
+}
+
+impl RaplState {
+    fn new(path: PathBuf, max_uj: u64) -> Self {
+        let previous = read_u64_file(&path).ok().map(|uj| (uj, Instant::now()));
+        Self {
+            path,
+            max_uj,
+            previous,
+        }
+    }
+
+    fn read_power_w(&mut self) -> u16 {
+        let Ok(uj) = read_u64_file(&self.path) else {
             return 0;
         };
         let now = Instant::now();
-
-        let watts = match (self.prev_energy_uj, self.prev_energy_at) {
-            (Some(prev_uj), Some(prev_at)) => {
-                let elapsed = now.duration_since(prev_at).as_secs_f64();
-                let delta_uj = if now_uj >= prev_uj {
-                    now_uj - prev_uj
-                } else if self.rapl_max_energy_uj > prev_uj {
-                    // Counter wrapped past `max_energy_range_uj`.
-                    (self.rapl_max_energy_uj - prev_uj) + now_uj
-                } else {
-                    0
-                };
-
-                if elapsed > 0.001 {
-                    ((delta_uj as f64) / (elapsed * 1_000_000.0))
-                        .round()
-                        .clamp(0.0, 999.0) as u16
-                } else {
-                    0
-                }
-            }
-            _ => 0,
+        let Some((prev_uj, prev_at)) = self.previous.replace((uj, now)) else {
+            return 0;
         };
-
-        self.prev_energy_uj = Some(now_uj);
-        self.prev_energy_at = Some(now);
-        watts
+        rapl_watts(prev_uj, uj, self.max_uj, now.duration_since(prev_at))
     }
+}
+
+fn rapl_watts(prev_uj: u64, now_uj: u64, max_uj: u64, elapsed: Duration) -> u16 {
+    if elapsed <= Duration::from_millis(1) {
+        return 0;
+    }
+    let delta_uj = if now_uj >= prev_uj {
+        now_uj - prev_uj
+    } else if max_uj > prev_uj {
+        (max_uj - prev_uj) + now_uj
+    } else {
+        return 0;
+    };
+    (delta_uj as f64 / (elapsed.as_secs_f64() * 1_000_000.0))
+        .round()
+        .clamp(0.0, 999.0) as u16
 }
 
 impl SensorProvider for LinuxSensors {
@@ -157,7 +161,7 @@ fn discover_hwmon_paths() -> (Option<PathBuf>, Option<PathBuf>) {
         return (None, None);
     };
 
-    // Track `(priority_index, path)` where a smaller index in `PREFERRED_TEMP_DRIVERS` wins.
+    // Track `(priority_index, path)` where a smaller index in `PREFERRED_HWMON_DRIVERS` wins.
     let mut best_temp: Option<(usize, PathBuf)> = None;
     let mut best_power: Option<(usize, PathBuf)> = None;
 
@@ -167,7 +171,7 @@ fn discover_hwmon_paths() -> (Option<PathBuf>, Option<PathBuf>) {
             continue;
         };
         let name = name_raw.trim();
-        let Some(priority) = PREFERRED_TEMP_DRIVERS.iter().position(|&d| d == name) else {
+        let Some(priority) = PREFERRED_HWMON_DRIVERS.iter().position(|&d| d == name) else {
             continue;
         };
 
@@ -223,21 +227,25 @@ fn pick_hwmon_power_file(hwmon_dir: &Path) -> Option<PathBuf> {
 }
 
 /// Discovers the Linux powercap RAPL package energy counter and its wraparound ceiling.
-fn discover_rapl_path() -> (Option<PathBuf>, u64) {
+fn discover_rapl_path() -> Option<(PathBuf, u64)> {
     let energy = PathBuf::from("/sys/class/powercap/intel-rapl:0/energy_uj");
     if !energy.exists() {
-        return (None, 0);
+        return None;
     }
     let max_uj = read_u64_file(Path::new(
         "/sys/class/powercap/intel-rapl:0/max_energy_range_uj",
     ))
     .unwrap_or(0);
-    (Some(energy), max_uj)
+    Some((energy, max_uj))
 }
 
 /// Reads aggregate `(idle_ticks, total_ticks)` from the first `cpu` line of `/proc/stat`.
 fn read_proc_stat_totals() -> Result<(u64, u64)> {
     let content = fs::read_to_string("/proc/stat").context("failed to read /proc/stat")?;
+    parse_proc_stat_totals(&content)
+}
+
+fn parse_proc_stat_totals(content: &str) -> Result<(u64, u64)> {
     let first_line = content
         .lines()
         .next()
@@ -311,4 +319,32 @@ fn read_cpu_freq_mhz() -> u16 {
 fn read_u64_file(path: &Path) -> Result<u64> {
     let raw = fs::read_to_string(path)?;
     Ok(raw.trim().parse::<u64>()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn proc_stat_uses_aggregate_ticks_and_counts_iowait_as_idle() {
+        assert_eq!(
+            parse_proc_stat_totals("cpu  10 2 3 50 5 4 6\ncpu0 0 0 0 0").unwrap(),
+            (55, 80)
+        );
+        assert_eq!(parse_proc_stat_totals("cpu 1 2 3 4").unwrap(), (4, 10));
+        assert!(parse_proc_stat_totals("cpu 1 2").is_err());
+        assert_eq!(usage_pct(55, 80, 70, 100), 25);
+        assert_eq!(usage_pct(55, 80, 55, 80), 0);
+        assert_eq!(usage_pct(55, 80, 5, 10), 0);
+    }
+
+    #[test]
+    fn rapl_handles_wrap_missing_range_and_short_intervals() {
+        let second = Duration::from_secs(1);
+        assert_eq!(rapl_watts(0, 65_500_000, 0, second), 66);
+        assert_eq!(rapl_watts(90_000_000, 5_000_000, 100_000_000, second), 15);
+        assert_eq!(rapl_watts(90_000_000, 5_000_000, 0, second), 0);
+        assert_eq!(rapl_watts(0, 5_000_000, 0, Duration::from_millis(1)), 0);
+        assert_eq!(rapl_watts(0, 5_000_000, 0, Duration::from_millis(2)), 999);
+    }
 }

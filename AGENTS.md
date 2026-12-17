@@ -6,13 +6,13 @@
 
 - `src/lib.rs` — Library crate root re-exporting `devices`, `hid`, `runtime`, and `sensors` for reuse by desktop frontends and external Rust tools.
 - `src/main.rs` — CLI entrypoint (`clap`) supporting `--list-devices`, `--dry-run`, `--json`, `--interval-ms`, `--count`, and the default 1 Hz polling loop with `Ctrl+C` shutdown.
-- `src/bin/sudokooler-tray/` — Lightweight native Win32 system tray companion (`main.rs`, `tray.rs`, `state.rs`, `icon.rs`, `settings.rs`, `startup.rs`, `winutil.rs`) embedding `assets/sudokooler.ico` and driving `runtime::run_loop`.
+- `src/bin/sudokooler-tray/` — Lightweight native Win32 system tray companion (`main.rs`, `tray.rs`, `state.rs`, `icon.rs`, `menu.rs`, `settings.rs`, `startup.rs`, `winutil.rs`) embedding `assets/sudokooler.ico` and driving `runtime::run_loop`.
 - `src/runtime.rs` — Shared, reconnect-aware display polling loop (`run_loop` / `run_loop_with`), `RuntimeControl` (stop, pause/resume, live `°C`/`°F` unit override), and `RuntimeEvent` stream.
 - `src/devices/mod.rs` — Built-in cooler `DeviceRegistry`, `DeviceSpec`, `DeviceDriver` trait, and shared USB HID framing helpers (`pad_report`, `format_hex`).
 - `src/devices/sk700v.rs` — `Sk700vDriver` hardware spec, init/shutdown frames, checksum calculation (`compute_checksum`), and 64-byte encoder (`encode_packet`). Covered by unit tests asserting byte-for-byte parity with captured SK700V USB HID frames.
 - `src/hid.rs` — Cross-platform `hidapi` enumerator and `CoolerDevice` handle wrapper dispatching via `DeviceDriver` with safe disconnect/reconnect handling.
 - `src/sensors/mod.rs` — Cross-platform `Telemetry` struct and `SensorProvider` trait.
-- `src/sensors/windows.rs` — Standalone Windows sensor backend (`WindowsSensors`) combining Win32 PDH (`Processor Information(_Total)`) and PawnIO (`\\?\GLOBALROOT\Device\PawnIO` + signed `AMDFamily17.bin` / `IntelMSR.bin`).
+- `src/sensors/windows/` — Standalone Windows sensor backend (`WindowsSensors`) combining Win32 PDH (`Processor Information(_Total)`) and PawnIO (`\\?\GLOBALROOT\Device\PawnIO` + signed `AMDFamily17.bin` / `IntelMSR.bin`).
 - `src/sensors/linux.rs` — Linux sensor backend: zero-dependency `/sys/class/hwmon` (`k10temp`, `zenpower`, `coretemp`), `/sys/class/powercap` RAPL fallback, `/proc/stat`, and `cpufreq`/`/proc/cpuinfo`.
 - `docs/ARCHITECTURE.md` & `docs/ADDING_A_PROTOCOL.md` — Architecture overview and protocol/sensor expansion guide.
 

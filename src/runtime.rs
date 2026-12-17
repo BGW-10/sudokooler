@@ -94,10 +94,20 @@ pub struct RuntimeConfig {
     pub reconnect_backoff: Duration,
 }
 
+impl RuntimeConfig {
+    /// Default polling interval used by both command-line entry points.
+    pub const DEFAULT_INTERVAL_MS: u64 = 1_000;
+
+    /// Normalize a user-supplied interval without constraining custom runtimes or tests.
+    pub fn polling_interval(interval_ms: u64) -> Duration {
+        Duration::from_millis(interval_ms.max(100))
+    }
+}
+
 impl Default for RuntimeConfig {
     fn default() -> Self {
         Self {
-            interval: Duration::from_secs(1),
+            interval: Duration::from_millis(Self::DEFAULT_INTERVAL_MS),
             max_count: 0,
             reconnect_backoff: Duration::from_secs(2),
         }
@@ -360,6 +370,17 @@ mod tests {
     use anyhow::anyhow;
 
     use super::*;
+
+    #[test]
+    fn polling_interval_preserves_defaults_and_clamps_short_delays() {
+        assert_eq!(RuntimeConfig::default().interval, Duration::from_secs(1));
+        for (ms, expected) in [(0, 100), (99, 100), (100, 100), (101, 101), (1500, 1500)] {
+            assert_eq!(
+                RuntimeConfig::polling_interval(ms),
+                Duration::from_millis(expected)
+            );
+        }
+    }
 
     struct MockSensors {
         reading: Telemetry,

@@ -1,7 +1,7 @@
 //! Persistent user preferences for `sudokooler-tray`.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -15,26 +15,11 @@ pub struct TraySettings {
     pub temp_unit: Option<TempUnit>,
 }
 
-/// Returns the platform user-config path for `sudokooler-tray`.
-pub fn settings_path() -> Option<PathBuf> {
-    #[cfg(windows)]
-    {
-        std::env::var_os("APPDATA")
-            .filter(|v| !v.is_empty())
-            .map(|dir| PathBuf::from(dir).join("sudokooler").join("settings.toml"))
-    }
-    #[cfg(not(windows))]
-    {
-        std::env::var_os("XDG_CONFIG_HOME")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("HOME")
-                    .filter(|v| !v.is_empty())
-                    .map(|home| PathBuf::from(home).join(".config"))
-            })
-            .map(|dir| dir.join("sudokooler").join("settings.toml"))
-    }
+#[cfg(windows)]
+fn settings_path() -> Option<std::path::PathBuf> {
+    std::env::var_os("APPDATA")
+        .filter(|v| !v.is_empty())
+        .map(|dir| Path::new(&dir).join("sudokooler").join("settings.toml"))
 }
 
 /// Loads `TraySettings` from `path`, returning defaults if missing or unreadable.
@@ -59,6 +44,7 @@ pub fn save_to(path: &Path, settings: &TraySettings) -> Result<()> {
 }
 
 /// Loads `TraySettings` from the default user-config path.
+#[cfg(windows)]
 pub fn load() -> TraySettings {
     match settings_path() {
         Some(path) => load_from(&path),
@@ -67,6 +53,7 @@ pub fn load() -> TraySettings {
 }
 
 /// Saves `TraySettings` to the default user-config path.
+#[cfg(windows)]
 pub fn save(settings: &TraySettings) -> Result<()> {
     let path = settings_path().context("user config directory environment variable not set")?;
     save_to(&path, settings)

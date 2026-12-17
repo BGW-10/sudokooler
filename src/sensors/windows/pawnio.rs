@@ -1,45 +1,33 @@
-//! Standalone Windows CPU sensor backend using Win32 PDH and the signed **PawnIO** kernel driver.
+//! PawnIO module loading, temperature readings and package energy counters.
 //!
-//! - **CPU usage & effective clock speed**: collected via Win32 Performance Data Helper (PDH)
-//!   `\Processor Information(_Total)\% Processor Utility` (with legacy `% Processor Time` fallback)
-//!   and `Processor Frequency * (% Processor Performance / 100)`.
-//! - **CPU temperature & package wattage**: collected via `\\?\GLOBALROOT\Device\PawnIO` over
-//!   Win32 `DeviceIoControl` when PawnIO is installed and the process is elevated:
-//!   1. **`IOCTL_PIO_LOAD_BINARY`** (`0xA1B2_2084`): loads signed `AMDFamily17.bin`
-//!      (AMD Ryzen Zen 1–5 / Family 17h–1Ah) or `IntelMSR.bin` (Intel Core/Xeon), searched in:
-//!      `SUDOKOOLER_PAWNIO_MODULE` -> `<exe_dir>\pawnio\<module>` ->
-//!      `C:\Program Files\sudokooler\pawnio\<module>` ->
-//!      `C:\Program Files\PawnIO\modules\<module>`.
-//!   2. **`IOCTL_PIO_EXECUTE_FN`** (`0xA1B2_2104`): sends a 32-byte ASCII function name
-//!      followed by little-endian `u64` arguments and receives little-endian `u64` results:
-//!      - AMD: `ioctl_read_smn([0x00059800])` (`Tctl/Tdie`), `ioctl_read_msr([0xC0010299 | 0xC001029B])` (RAPL)
-//!      - Intel: `ioctl_read_msr` on `0x01A2` (`TjMax`), `0x01B1`/`0x019C` (thermal status), and `0x0606`/`0x0611` (RAPL).
-//!
-//! If PawnIO is unavailable or lacks administrator rights, `WindowsSensors` degrades gracefully
-//! to PDH-only (reporting `0.0°C` / `0W` and surfacing the reason via `status_note()`).
+//! 1. **`IOCTL_PIO_LOAD_BINARY`** (`0xA1B2_2084`): loads signed `AMDFamily17.bin`
+//!    (AMD Ryzen Zen 1–5 / Family 17h–1Ah) or `IntelMSR.bin` (Intel Core/Xeon), searched in:
+//!    `SUDOKOOLER_PAWNIO_MODULE` -> `<exe_dir>\pawnio\<module>` ->
+//!    `C:\Program Files\sudokooler\pawnio\<module>` ->
+//!    `C:\Program Files\PawnIO\modules\<module>`.
+//! 2. **`IOCTL_PIO_EXECUTE_FN`** (`0xA1B2_2104`): sends a 32-byte ASCII function name
+//!    followed by little-endian `u64` arguments and receives little-endian `u64` results:
+//!    - AMD: `ioctl_read_smn([0x00059800])` (`Tctl/Tdie`), `ioctl_read_msr([0xC0010299 | 0xC001029B])` (RAPL)
+//!    - Intel: `ioctl_read_msr` on `0x01A2` (`TjMax`), `0x01B1`/`0x019C` (thermal status), and `0x0606`/`0x0611` (RAPL).
 
 use std::ffi::c_void;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_ACCESS_DENIED, ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE, HANDLE,
-    WAIT_ABANDONED, WAIT_OBJECT_0,
+    ERROR_ACCESS_DENIED, GENERIC_READ, GENERIC_WRITE, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0,
 };
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
 use windows::Win32::System::IO::DeviceIoControl;
-use windows::Win32::System::Performance::{
-    PDH_FMT_COUNTERVALUE, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY, PdhAddEnglishCounterW,
-    PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterValue, PdhOpenQueryW,
-};
 use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
 use windows::core::PCWSTR;
 
-use super::{SensorProvider, SensorStatus, Telemetry};
+use super::SensorStatus;
+use crate::winutil::{OwnedHandle, to_wide_null};
 
 const PAWNIO_DEVICE_PATH: &str = r"\\?\GLOBALROOT\Device\PawnIO";
 const ACCESS_PCI_MUTEX_NAME: &str = r"Global\Access_PCI";
@@ -68,13 +56,6 @@ const DEFAULT_INTEL_TJ_MAX_C: f32 = 100.0;
 enum CpuVendor {
     Amd,
     Intel,
-    Other,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SupportedVendor {
-    Amd,
-    Intel,
 }
 
 enum PawnIoCpu {
@@ -84,10 +65,10 @@ enum PawnIoCpu {
 
 impl PawnIoCpu {
     /// Initializes vendor-specific state (such as Intel `TjMax`) using the loaded PawnIO module.
-    fn init(vendor: SupportedVendor, handle: &OwnedHandle) -> Self {
+    fn init(vendor: CpuVendor, handle: &OwnedHandle) -> Self {
         match vendor {
-            SupportedVendor::Amd => Self::Amd,
-            SupportedVendor::Intel => {
+            CpuVendor::Amd => Self::Amd,
+            CpuVendor::Intel => {
                 let tj_max_c = read_msr(handle, INTEL_MSR_TEMP_TARGET)
                     .and_then(decode_intel_tj_max_c)
                     .unwrap_or(DEFAULT_INTEL_TJ_MAX_C);
@@ -142,12 +123,14 @@ struct RaplState {
     prev_at: Instant,
 }
 
-enum PawnIoBackend {
-    Active {
-        handle: OwnedHandle,
-        cpu: PawnIoCpu,
-        rapl: Option<RaplState>,
-    },
+pub(super) struct PawnIoSession {
+    handle: OwnedHandle,
+    cpu: PawnIoCpu,
+    rapl: Option<RaplState>,
+}
+
+pub(super) enum PawnIoBackend {
+    Active(PawnIoSession),
     Inactive {
         status: SensorStatus,
         reason: String,
@@ -155,40 +138,26 @@ enum PawnIoBackend {
     },
 }
 
-/// Standalone Windows sensor provider combining Win32 PDH (usage & clock speed)
-/// with PawnIO (`AMDFamily17.bin` / `IntelMSR.bin`) for CPU temperature & wattage.
-pub struct WindowsSensors {
-    pdh: PdhCpuCounters,
-    pawnio: PawnIoBackend,
-}
-
-impl WindowsSensors {
-    /// Initializes Win32 PDH counters and attempts to open PawnIO (`AMDFamily17.bin` or `IntelMSR.bin`).
-    pub fn new() -> Result<Self> {
-        let pdh = PdhCpuCounters::new()?;
-        let pawnio = match init_pawnio() {
-            Ok((handle, cpu, rapl)) => PawnIoBackend::Active { handle, cpu, rapl },
-            Err((status, reason)) => PawnIoBackend::Inactive {
+impl PawnIoBackend {
+    pub(super) fn new() -> Self {
+        match init_pawnio() {
+            Ok(session) => Self::Active(session),
+            Err((status, reason)) => Self::Inactive {
                 status,
                 reason,
                 warned: false,
             },
-        };
-        Ok(Self { pdh, pawnio })
+        }
     }
-}
 
-impl SensorProvider for WindowsSensors {
-    fn read(&mut self) -> Result<Telemetry> {
-        let (cpu_usage_pct, cpu_freq_mhz) = self.pdh.sample()?;
-
-        let (cpu_temp_c, cpu_power_w) = match &mut self.pawnio {
-            PawnIoBackend::Active { handle, cpu, rapl } => {
+    pub(super) fn sample(&mut self) -> (f32, u16) {
+        match self {
+            Self::Active(PawnIoSession { handle, cpu, rapl }) => {
                 let temp_c = cpu.read_temp_c(handle);
                 let power_w = read_rapl_power_w(handle, rapl);
                 (temp_c, power_w)
             }
-            PawnIoBackend::Inactive { reason, warned, .. } => {
+            Self::Inactive { reason, warned, .. } => {
                 if !*warned {
                     *warned = true;
                     eprintln!(
@@ -197,227 +166,52 @@ impl SensorProvider for WindowsSensors {
                 }
                 (0.0, 0)
             }
-        };
-
-        Ok(Telemetry {
-            cpu_temp_c,
-            cpu_usage_pct,
-            cpu_power_w,
-            cpu_freq_mhz,
-        })
-    }
-
-    fn backend_name(&self) -> &'static str {
-        match &self.pawnio {
-            PawnIoBackend::Active { cpu, .. } => cpu.backend_name(),
-            PawnIoBackend::Inactive { .. } => "windows (Win32 PDH only)",
         }
     }
 
-    fn status(&self) -> SensorStatus {
-        match &self.pawnio {
-            PawnIoBackend::Active { cpu, .. } => cpu.sensor_status(),
-            PawnIoBackend::Inactive { status, .. } => *status,
+    pub(super) fn backend_name(&self) -> &'static str {
+        match self {
+            Self::Active(session) => session.cpu.backend_name(),
+            Self::Inactive { .. } => "windows (Win32 PDH only)",
         }
     }
 
-    fn status_note(&self) -> Option<&str> {
-        match &self.pawnio {
-            PawnIoBackend::Active { .. } => None,
-            PawnIoBackend::Inactive { reason, .. } => Some(reason.as_str()),
+    pub(super) fn status(&self) -> SensorStatus {
+        match self {
+            Self::Active(session) => session.cpu.sensor_status(),
+            Self::Inactive { status, .. } => *status,
+        }
+    }
+
+    pub(super) fn status_note(&self) -> Option<&str> {
+        match self {
+            Self::Active(_) => None,
+            Self::Inactive { reason, .. } => Some(reason.as_str()),
         }
     }
 }
-
-// ----------------------------------------------------------------- Win32 PDH --
-
-/// RAII wrapper around a Win32 kernel `HANDLE` so it closes automatically on drop.
-struct OwnedHandle(HANDLE);
-
-impl Drop for OwnedHandle {
-    fn drop(&mut self) {
-        if !self.0.is_invalid() {
-            // SAFETY: `self.0` is an open Win32 kernel handle closed once on drop.
-            unsafe {
-                let _ = CloseHandle(self.0);
-            }
-        }
-    }
-}
-
-/// RAII wrapper around a Win32 PDH query handle so it always closes on drop.
-struct PdhQuery {
-    handle: PDH_HQUERY,
-}
-
-impl Drop for PdhQuery {
-    fn drop(&mut self) {
-        if !self.handle.is_invalid() {
-            // SAFETY: `self.handle` was opened by `PdhOpenQueryW` and is closed once here on drop.
-            unsafe {
-                let _ = PdhCloseQuery(self.handle);
-            }
-        }
-    }
-}
-
-/// Win32 PDH query and counter handles for CPU usage and effective clock speed.
-struct PdhCpuCounters {
-    query: PdhQuery,
-    usage_counter: PDH_HCOUNTER,
-    base_freq_counter: Option<PDH_HCOUNTER>,
-    perf_pct_counter: Option<PDH_HCOUNTER>,
-}
-
-impl PdhCpuCounters {
-    /// Opens a live PDH query, registers CPU counters, and collects an initial baseline sample.
-    fn new() -> Result<Self> {
-        let mut query_handle = PDH_HQUERY::default();
-        // SAFETY: `query_handle` is a valid mutable out-pointer; passing NULL selects live data.
-        let status = unsafe { PdhOpenQueryW(PCWSTR::null(), 0, &mut query_handle) };
-        if status != ERROR_SUCCESS.0 {
-            return Err(anyhow!("PdhOpenQueryW failed with status 0x{status:08X}"));
-        }
-        let query = PdhQuery {
-            handle: query_handle,
-        };
-
-        // Prefer `% Processor Utility` (matches Task Manager on modern Windows) and fall back
-        // to legacy `% Processor Time` on older systems.
-        let usage_counter = add_english_counter(
-            query.handle,
-            "\\Processor Information(_Total)\\% Processor Utility",
-        )
-        .or_else(|_| add_english_counter(query.handle, "\\Processor(_Total)\\% Processor Time"))?;
-
-        let base_freq_counter = add_english_counter(
-            query.handle,
-            "\\Processor Information(_Total)\\Processor Frequency",
-        )
-        .ok();
-        let perf_pct_counter = add_english_counter(
-            query.handle,
-            "\\Processor Information(_Total)\\% Processor Performance",
-        )
-        .ok();
-
-        // PDH rate counters require two collections separated by a short interval before
-        // `PdhGetFormattedCounterValue` returns a valid sample.
-        // SAFETY: `query.handle` is an open PDH query handle owned by `query`.
-        let status = unsafe { PdhCollectQueryData(query.handle) };
-        if status != ERROR_SUCCESS.0 {
-            return Err(anyhow!(
-                "initial PdhCollectQueryData failed with status 0x{status:08X}"
-            ));
-        }
-        std::thread::sleep(Duration::from_millis(120));
-
-        Ok(Self {
-            query,
-            usage_counter,
-            base_freq_counter,
-            perf_pct_counter,
-        })
-    }
-
-    /// Collects the latest PDH sample and returns `(cpu_usage_pct, effective_freq_mhz)`.
-    fn sample(&self) -> Result<(u8, u16)> {
-        // SAFETY: `self.query.handle` remains valid for the lifetime of `self.query`.
-        let status = unsafe { PdhCollectQueryData(self.query.handle) };
-        if status != ERROR_SUCCESS.0 {
-            return Err(anyhow!(
-                "PdhCollectQueryData failed with status 0x{status:08X}"
-            ));
-        }
-
-        let cpu_usage_pct = read_pdh_double(self.usage_counter)
-            .unwrap_or(0.0)
-            .round()
-            .clamp(0.0, 100.0) as u8;
-
-        // `Processor Frequency` is the nominal base clock; multiplying by `% Processor Performance`
-        // (which exceeds 100% during Turbo/Precision Boost) yields effective clock speed.
-        let cpu_freq_mhz = match (self.base_freq_counter, self.perf_pct_counter) {
-            (Some(base_c), Some(perf_c)) => {
-                let base = read_pdh_double(base_c).unwrap_or(0.0);
-                let perf = read_pdh_double(perf_c).unwrap_or(100.0);
-                ((base * perf) / 100.0)
-                    .round()
-                    .clamp(0.0, f64::from(u16::MAX)) as u16
-            }
-            (Some(base_c), None) => read_pdh_double(base_c)
-                .unwrap_or(0.0)
-                .round()
-                .clamp(0.0, f64::from(u16::MAX)) as u16,
-            _ => 0,
-        };
-
-        Ok((cpu_usage_pct, cpu_freq_mhz))
-    }
-}
-
-/// Encodes `s` as a NUL-terminated UTF-16 buffer for Win32 `*W` APIs.
-fn to_wide_null(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
-/// Adds an English-locale PDH counter path so lookups work regardless of Windows UI language.
-fn add_english_counter(query: PDH_HQUERY, path: &str) -> Result<PDH_HCOUNTER> {
-    let wide = to_wide_null(path);
-    let mut counter = PDH_HCOUNTER::default();
-
-    // SAFETY: `wide` stays alive for the duration of `PdhAddEnglishCounterW` and is NUL-terminated.
-    let status = unsafe { PdhAddEnglishCounterW(query, PCWSTR(wide.as_ptr()), 0, &mut counter) };
-    if status != ERROR_SUCCESS.0 {
-        return Err(anyhow!(
-            "PdhAddEnglishCounterW('{path}') failed with status 0x{status:08X}"
-        ));
-    }
-
-    Ok(counter)
-}
-
-/// Reads a formatted `f64` PDH counter value, returning `None` if unavailable or non-finite.
-fn read_pdh_double(counter: PDH_HCOUNTER) -> Option<f64> {
-    let mut value = PDH_FMT_COUNTERVALUE::default();
-
-    // SAFETY: `counter` belongs to `self.query`, and `PDH_FMT_DOUBLE` populates `Anonymous.doubleValue`.
-    let status = unsafe { PdhGetFormattedCounterValue(counter, PDH_FMT_DOUBLE, None, &mut value) };
-    if status != ERROR_SUCCESS.0 {
-        return None;
-    }
-
-    // SAFETY: `status == ERROR_SUCCESS` with `PDH_FMT_DOUBLE` guarantees `doubleValue` is active.
-    let v = unsafe { value.Anonymous.doubleValue };
-    if v.is_finite() { Some(v) } else { None }
-}
-
-// ------------------------------------------------------------------- PawnIO --
 
 /// Opens the PawnIO device, loads the signed CPU module, and initializes RAPL baselines.
-fn init_pawnio()
--> std::result::Result<(OwnedHandle, PawnIoCpu, Option<RaplState>), (SensorStatus, String)> {
+fn init_pawnio() -> Result<PawnIoSession, (SensorStatus, String)> {
     let handle = open_pawnio_device()?;
 
-    let (vendor, module_filename, pwr_unit_msr, energy_msr) = match detect_cpu_vendor() {
+    let vendor = detect_cpu_vendor().ok_or_else(|| {
+        (
+            SensorStatus::DriverUnavailable,
+            "unsupported CPU vendor for PawnIO".to_string(),
+        )
+    })?;
+    let (module_filename, pwr_unit_msr, energy_msr) = match vendor {
         CpuVendor::Amd => (
-            SupportedVendor::Amd,
             AMD_MODULE_FILENAME,
             AMD_MSR_PWR_UNIT,
             AMD_MSR_PKG_ENERGY_STAT,
         ),
         CpuVendor::Intel => (
-            SupportedVendor::Intel,
             INTEL_MODULE_FILENAME,
             INTEL_MSR_RAPL_PWR_UNIT,
             INTEL_MSR_PKG_ENERGY_STAT,
         ),
-        CpuVendor::Other => {
-            return Err((
-                SensorStatus::DriverUnavailable,
-                "unsupported CPU vendor for PawnIO".to_string(),
-            ));
-        }
     };
 
     let module_path = find_module(module_filename).ok_or_else(|| {
@@ -443,7 +237,7 @@ fn init_pawnio()
 
     let cpu = PawnIoCpu::init(vendor, &handle);
     let rapl = init_rapl(&handle, pwr_unit_msr, energy_msr);
-    Ok((handle, cpu, rapl))
+    Ok(PawnIoSession { handle, cpu, rapl })
 }
 
 /// Opens `\\?\GLOBALROOT\Device\PawnIO` and maps Win32 errors to [`SensorStatus`].
@@ -481,7 +275,7 @@ fn open_pawnio_device() -> std::result::Result<OwnedHandle, (SensorStatus, Strin
 }
 
 /// Queries CPUID leaf 0 to identify whether the host CPU is AMD or Intel.
-fn detect_cpu_vendor() -> CpuVendor {
+fn detect_cpu_vendor() -> Option<CpuVendor> {
     #[cfg(target_arch = "x86_64")]
     {
         let r = core::arch::x86_64::__cpuid(0);
@@ -489,21 +283,21 @@ fn detect_cpu_vendor() -> CpuVendor {
     }
     #[cfg(not(target_arch = "x86_64"))]
     {
-        CpuVendor::Other
+        None
     }
 }
 
 /// Converts the 12-byte CPUID vendor string (`EBX || EDX || ECX`) into [`CpuVendor`].
-fn parse_cpu_vendor(ebx: u32, edx: u32, ecx: u32) -> CpuVendor {
+fn parse_cpu_vendor(ebx: u32, edx: u32, ecx: u32) -> Option<CpuVendor> {
     let mut vendor = [0u8; 12];
     vendor[0..4].copy_from_slice(&ebx.to_le_bytes());
     vendor[4..8].copy_from_slice(&edx.to_le_bytes());
     vendor[8..12].copy_from_slice(&ecx.to_le_bytes());
 
     match &vendor {
-        b"AuthenticAMD" => CpuVendor::Amd,
-        b"GenuineIntel" => CpuVendor::Intel,
-        _ => CpuVendor::Other,
+        b"AuthenticAMD" => Some(CpuVendor::Amd),
+        b"GenuineIntel" => Some(CpuVendor::Intel),
+        _ => None,
     }
 }
 
@@ -563,52 +357,35 @@ fn load_binary(handle: &OwnedHandle, blob: &[u8]) -> Result<()> {
     .context("IOCTL_PIO_LOAD_BINARY failed")
 }
 
-/// Invokes a named PawnIO module function with `args` and decodes up to `out_len` `u64` results.
-fn execute(handle: &OwnedHandle, fn_name: &str, args: &[u64], out_len: usize) -> Result<Vec<u64>> {
-    let input = build_execute_input(fn_name, args);
-    let in_len = u32::try_from(input.len()).context("PawnIO input too large")?;
-
-    let mut raw_out = vec![0u8; out_len * std::mem::size_of::<u64>()];
-    let out_bytes_len = u32::try_from(raw_out.len()).context("PawnIO output too large")?;
+/// Both register readers pass one address and expect one little-endian u64.
+fn read_register(handle: &OwnedHandle, fn_name: &str, address: u64) -> Option<u64> {
+    let input = build_execute_input(fn_name, address);
+    let mut raw_out = [0u8; 8];
     let mut bytes_returned: u32 = 0;
 
-    // SAFETY: `input` and `raw_out` remain valid for `in_len` and `out_bytes_len` bytes during synchronous I/O.
+    // SAFETY: `input` and `raw_out` remain valid for their full lengths during synchronous I/O.
     unsafe {
         DeviceIoControl(
             handle.0,
             IOCTL_PIO_EXECUTE_FN,
             Some(input.as_ptr().cast::<c_void>()),
-            in_len,
+            input.len() as u32,
             Some(raw_out.as_mut_ptr().cast::<c_void>()),
-            out_bytes_len,
+            raw_out.len() as u32,
             Some(&mut bytes_returned),
             None,
         )
     }
-    .with_context(|| format!("PawnIO function '{fn_name}' failed"))?;
-
-    let count = (bytes_returned as usize) / std::mem::size_of::<u64>();
-    let mut out = Vec::with_capacity(count);
-    for chunk in raw_out[..count * 8].as_chunks::<8>().0 {
-        out.push(u64::from_le_bytes(*chunk));
-    }
-    Ok(out)
+    .ok()?;
+    (bytes_returned == 8).then(|| u64::from_le_bytes(raw_out))
 }
 
-/// Reads a single 64-bit MSR via PawnIO's `ioctl_read_msr` function.
 fn read_msr(handle: &OwnedHandle, msr: u64) -> Option<u64> {
-    execute(handle, "ioctl_read_msr", &[msr], 1)
-        .ok()?
-        .into_iter()
-        .next()
+    read_register(handle, "ioctl_read_msr", msr)
 }
 
-/// Reads a single 32-bit AMD System Management Network (SMN) register via `ioctl_read_smn`.
 fn read_smn(handle: &OwnedHandle, addr: u64) -> Option<u64> {
-    execute(handle, "ioctl_read_smn", &[addr], 1)
-        .ok()?
-        .into_iter()
-        .next()
+    read_register(handle, "ioctl_read_smn", addr)
 }
 
 /// Computes package wattage (W) from the delta of `MSR_PKG_ENERGY_STATUS` and advances the baseline.
@@ -690,17 +467,13 @@ impl Drop for PciMutexGuard {
     }
 }
 
-/// Builds the `IOCTL_PIO_EXECUTE_FN` payload: 32-byte zero-padded ASCII name + LE `u64` args.
-fn build_execute_input(fn_name: &str, args: &[u64]) -> Vec<u8> {
-    let mut buf = vec![0u8; FN_NAME_LENGTH + std::mem::size_of_val(args)];
-    let name_bytes = fn_name.as_bytes();
-    let copy_len = name_bytes.len().min(FN_NAME_LENGTH - 1);
-    buf[..copy_len].copy_from_slice(&name_bytes[..copy_len]);
-
-    for (idx, &arg) in args.iter().enumerate() {
-        let offset = FN_NAME_LENGTH + idx * 8;
-        buf[offset..offset + 8].copy_from_slice(&arg.to_le_bytes());
-    }
+/// A zero-padded function name followed by the register address.
+fn build_execute_input(fn_name: &str, address: u64) -> [u8; FN_NAME_LENGTH + 8] {
+    let mut buf = [0u8; FN_NAME_LENGTH + 8];
+    let name = fn_name.as_bytes();
+    let len = name.len().min(FN_NAME_LENGTH - 1);
+    buf[..len].copy_from_slice(&name[..len]);
+    buf[FN_NAME_LENGTH..].copy_from_slice(&address.to_le_bytes());
     buf
 }
 
@@ -778,7 +551,7 @@ mod tests {
                 u32::from_le_bytes(*b"enti"),
                 u32::from_le_bytes(*b"cAMD"),
             ),
-            CpuVendor::Amd
+            Some(CpuVendor::Amd)
         );
         assert_eq!(
             parse_cpu_vendor(
@@ -786,9 +559,9 @@ mod tests {
                 u32::from_le_bytes(*b"ineI"),
                 u32::from_le_bytes(*b"ntel"),
             ),
-            CpuVendor::Intel
+            Some(CpuVendor::Intel)
         );
-        assert_eq!(parse_cpu_vendor(0, 0, 0), CpuVendor::Other);
+        assert_eq!(parse_cpu_vendor(0, 0, 0), None);
     }
 
     #[test]
@@ -834,7 +607,7 @@ mod tests {
 
     #[test]
     fn builds_execute_input_with_32_byte_padded_name_and_le_args() {
-        let buf = build_execute_input("ioctl_read_smn", &[0x0005_9800]);
+        let buf = build_execute_input("ioctl_read_smn", 0x0005_9800);
         assert_eq!(buf.len(), 40);
         assert_eq!(&buf[..14], b"ioctl_read_smn");
         assert!(buf[14..32].iter().all(|&b| b == 0));

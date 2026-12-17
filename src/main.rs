@@ -32,7 +32,7 @@ struct Cli {
     dry_run: bool,
 
     /// Polling interval in milliseconds.
-    #[arg(long, default_value_t = 1000)]
+    #[arg(long, default_value_t = RuntimeConfig::DEFAULT_INTERVAL_MS)]
     interval_ms: u64,
 
     /// Optional sample count before exiting cleanly (0 = run until Ctrl+C).
@@ -69,7 +69,7 @@ fn main() -> Result<()> {
     })
     .context("failed to install Ctrl+C signal handler")?;
 
-    let interval = Duration::from_millis(cli.interval_ms.max(100));
+    let interval = RuntimeConfig::polling_interval(cli.interval_ms);
 
     if cli.dry_run {
         return cmd_dry_run(&registry, interval, cli.count, &control, cli.json);
@@ -197,7 +197,7 @@ fn cmd_run_daemon(
     let config = RuntimeConfig {
         interval,
         max_count,
-        reconnect_backoff: Duration::from_secs(2),
+        ..RuntimeConfig::default()
     };
 
     run_loop(registry, &config, control, |event| match event {
@@ -220,7 +220,10 @@ fn cmd_run_daemon(
             );
         }
         RuntimeEvent::OpenError(err) => {
-            eprintln!("[daemon] failed to open Sudokoo device: {err}; retrying in 2s");
+            eprintln!(
+                "[daemon] failed to open Sudokoo device: {err}; retrying in {:?}",
+                config.reconnect_backoff
+            );
         }
         RuntimeEvent::SensorError(err) => {
             eprintln!("[daemon] sensor read error: {err}");
