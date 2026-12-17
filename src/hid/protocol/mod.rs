@@ -58,12 +58,12 @@ pub fn decode_hex_packet(hex: &str, report_length: usize) -> Result<Vec<u8>> {
     if clean.is_empty() {
         bail!("hex packet must not be empty");
     }
-    if clean.len() % 2 != 0 {
+    if !clean.len().is_multiple_of(2) {
         bail!("hex packet length ({}) must be even", clean.len());
     }
 
     let mut raw = Vec::with_capacity(clean.len() / 2);
-    for chunk in clean.as_bytes().chunks_exact(2) {
+    for chunk in clean.as_bytes().as_chunks::<2>().0 {
         let pair = std::str::from_utf8(chunk).with_context(|| {
             format!(
                 "invalid UTF-8 in hex chunk '{}'",
