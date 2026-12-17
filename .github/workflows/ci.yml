@@ -41,16 +41,4 @@ jobs:
 
       - name: Validate Inno Setup script
         if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $stage = Join-Path $env:RUNNER_TEMP "iss-stage"
-          $out = Join-Path $env:RUNNER_TEMP "iss-out"
-          New-Item -ItemType Directory -Path (Join-Path $stage "pawnio"), (Join-Path $stage "installer"), $out -Force | Out-Null
-          Set-Content -Path (Join-Path $stage "sudokooler-tray.exe") -Value ""
-          Set-Content -Path (Join-Path $stage "sudokooler.exe") -Value ""
-          Set-Content -Path (Join-Path $stage "pawnio\AMDFamily17.bin") -Value ""
-          Set-Content -Path (Join-Path $stage "installer\PawnIO_setup.exe") -Value ""
-          Copy-Item -LiteralPath "LICENSE" -Destination (Join-Path $stage "LICENSE") -Force
-          Copy-Item -LiteralPath "README.md" -Destination (Join-Path $stage "README.md") -Force
-          Set-Content -Path (Join-Path $stage "THIRD_PARTY_LICENSES.txt") -Value "test"
-          iscc "/DAppVersion=0.0.0-ci" "/DStageDir=$stage" "/DOutputDir=$out" "packaging\sudokooler.iss"
+        run: python packaging/bundle_windows.py --validate-iss-only

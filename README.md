@@ -78,7 +78,7 @@ Ideal if you want `sudokooler` to run standalone (`~2–4 MB` RAM, no HWiNFO64 o
    - Registers a standard Windows **Add/Remove Programs** uninstaller and launches `sudokooler-tray.exe` straight into the system tray.
 
 **Portable Archive (`sudokooler-windows-x86_64.zip`):**
-Prefer a portable zip without an installer? Download `sudokooler-windows-x86_64.zip` from GitHub Releases (or build it locally with `powershell -ExecutionPolicy Bypass -File .\packaging\bundle-windows.ps1`), unzip it anywhere, and run **`sudokooler-tray.exe`** (which includes built-in **Run at Startup** and **Install PawnIO Driver...** options in the tray menu) or **`sudokooler.exe`** directly from a terminal.
+Prefer a portable zip without an installer? Download `sudokooler-windows-x86_64.zip` from GitHub Releases (or build it locally with `python packaging/bundle_windows.py`), unzip it anywhere, and run **`sudokooler-tray.exe`** (which includes built-in **Run at Startup** and **Install PawnIO Driver...** options in the tray menu) or **`sudokooler.exe`** directly from a terminal.
 
 **Manual Setup (AMD Ryzen):**
 1. Install the signed **PawnIO** kernel driver from [pawnio.eu](https://pawnio.eu/).

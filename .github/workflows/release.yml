@@ -24,10 +24,9 @@ jobs:
         run: cargo build --release --bins
 
       - name: Package self-contained Windows bundle and installer
-        shell: pwsh
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: .\packaging\bundle-windows.ps1 -SkipBuild -RequireInstaller
+        run: python packaging/bundle_windows.py --skip-build --require-installer
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
