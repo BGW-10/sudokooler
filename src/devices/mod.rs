@@ -2,8 +2,8 @@
 //!
 //! Each supported Sudokoo cooler model lives in its own submodule under `src/devices/`
 //! (for example, [`sk700v`]) and implements [`DeviceDriver`]. Built-in drivers are
-//! registered in [`BUILTIN_DRIVERS`] and validated against our `VID == 0x381C` hardware
-//! safety rules.
+//! loaded and validated by [`DeviceRegistry::builtin`], which enforces the
+//! Sudokoo vendor ID (`0x381C`).
 
 pub mod sk700v;
 

@@ -1,107 +1,82 @@
 # sudokooler
 
-A lightweight, open-source, cross-platform (Linux & Windows) daemon written in Rust to drive digital segmented displays on Sudokoo CPU coolers via USB HID, replacing the bloated MasterCraft suite.
+sudokooler is a lightweight replacement for MasterCraft that runs on Windows and Linux. It sends CPU temperature, power draw, usage, and clock speed directly to your Sudokoo cooler’s display over USB, without the bloat of the full MasterCraft suite.
 
-## Supported Hardware
+## Supported hardware
 
-| Model | VID | PID | Protocol | Status |
-| --- | --- | --- | --- | --- |
-| Sudokoo SK700V | `0x381C` | `0x0003` | `sk700v` | Verified & Enabled |
-| Other `0x381C` PIDs (`0x0001`, `0x0002`, `0x0004`, `0x0005`) | `0x381C` | `0x0001`–`0x0005` | — | Omitted / Unverified |
+| Cooler | USB ID (VID/PID) | Status |
+| --- | --- | --- |
+| Sudokoo SK700V | `381C:0003` | Tested and supported |
 
-> **Safety guardrail:** `sudokooler` strictly filters USB HID devices by `VID == 0x381C` and `enabled = true` drivers in `src/devices/`. Unverified PIDs remain disabled until captured and tested on physical hardware.
+If your cooler isn’t listed, you can [request support](#contributing).
 
-## Building & Running
+## Install
 
-```bash
-# Run unit tests (including byte-for-byte SK700V packet parity tests)
-cargo test
+Open the [**latest release**](https://github.com/BGW-10/sudokooler/releases/latest) and look under **Assets** for the prebuilt installer or archive for your system. All downloads are for 64-bit Intel and AMD PCs.
 
-# Build optimized release binary
-cargo build --release
-```
-
-### CLI Usage
-
-```bash
-# List detected Sudokoo (VID 0x381C) USB HID interfaces (add --json for JSON array)
-sudokooler --list-devices
-sudokooler --list-devices --json
-
-# Sample sensors and print 64-byte hex packets without writing to USB (add --json for NDJSON)
-sudokooler --dry-run --count 3
-sudokooler --dry-run --count 3 --json
-
-# Run the 1 Hz polling daemon (Ctrl+C sends display-off packet and exits cleanly)
-sudokooler
-
-# Optional flags
-sudokooler --interval-ms 1000 --count 0
-```
-
-### Windows System Tray (`sudokooler-tray.exe`)
-
-On Windows, you can build and run the lightweight native Win32 system tray companion (`~2–4 MB` RAM, no WebView or console window):
-
-```powershell
-cargo build --release --bin sudokooler-tray
-.\target\release\sudokooler-tray.exe
-```
-
-- **Hover tooltip:** Live CPU temperature, wattage, usage, and clock speed (or connection/sensor status).
-- **Tray menu:** Switch `°C` / `°F` (persisted in `%APPDATA%\sudokooler\settings.toml`), pause/turn display off, toggle **Run at Startup** (elevated logon Scheduled Task), or restart as Administrator / launch PawnIO setup when needed.
-
-## Platform Sensor Backends
-
-### Linux
-- Reads CPU temperature and power directly from `/sys/class/hwmon` (`k10temp`, `zenpower`, `coretemp`, `fam15h_power`) with `/sys/class/powercap/intel-rapl:0/energy_uj` fallback for wattage, `/proc/stat` for CPU usage, and `cpufreq`/`/proc/cpuinfo` for frequency—zero external runtime dependencies.
-- **Debian / Ubuntu (`.deb` package):** Download `sudokooler_<version>_amd64.deb` from [GitHub Releases](https://github.com/BGW-10/sudokooler/releases) (or build it locally with `python3 packaging/bundle_linux.py`) and install it—this automatically installs `sudokooler`, sets up udev rules, and enables the systemd service:
-  ```bash
-  sudo apt install ./sudokooler_*_amd64.deb
-  ```
-- **Manual / Other Distros:** Install the udev rule and systemd service template from `packaging/`:
-  ```bash
-  sudo cp packaging/99-sudokooler.rules /etc/udev/rules.d/
-  sudo udevadm control --reload-rules && sudo udevadm trigger
-  sudo cp target/release/sudokooler /usr/local/bin/sudokooler
-  sudo cp packaging/sudokooler.service /etc/systemd/system/
-  sudo systemctl enable --now sudokooler
-  ```
+| System | Installer or package | Archive |
+| --- | --- | --- |
+| Windows | `sudokooler-setup.exe` | [Windows ZIP](https://github.com/BGW-10/sudokooler/releases/latest/download/sudokooler-windows-x86_64.zip) |
+| Linux | `sudokooler_<version>_amd64.deb` for Debian, Ubuntu, and derivatives | [Linux tarball (.tar.gz)](https://github.com/BGW-10/sudokooler/releases/latest/download/sudokooler-linux-x86_64.tar.gz) |
 
 ### Windows
-On Windows, `sudokooler` reads CPU usage and effective clock speed natively via **Win32 PDH** (`Processor Information(_Total)`), and reads CPU die temperature and package wattage via the signed **PawnIO** kernel driver (`AMDFamily17.bin` for AMD Ryzen, `IntelMSR.bin` for Intel) with ~2–4 MB RAM and no background monitoring apps.
 
-#### One-Click Installer (Recommended — Tray Icon + PawnIO)
-1. Download **`sudokooler-setup.exe`** from [GitHub Releases](https://github.com/BGW-10/sudokooler/releases) and double-click it *(if Windows SmartScreen warns on an unsigned release, click **More info** → **Run anyway**)*.
-2. Behind one UAC prompt, the installer:
-   - Installs the bundled signed **PawnIO** kernel driver automatically (skipped if already installed).
-   - Installs `sudokooler-tray.exe`, `sudokooler.exe`, `pawnio\AMDFamily17.bin`, and `pawnio\IntelMSR.bin` into `C:\Program Files\sudokooler`.
-   - Optionally registers a **Start sudokooler at sign-in** Task Scheduler entry (interactive `HighestAvailable` logon task so the tray icon stays visible with PawnIO access).
-   - Registers a standard Windows **Add/Remove Programs** uninstaller and launches `sudokooler-tray.exe` straight into the system tray.
+**Installer** — Run `sudokooler-setup.exe` and follow the prompts. You can install [PawnIO](https://pawnio.eu/) for CPU temperature and power readings and choose whether sudokooler starts at sign-in.
 
-**Portable Archive (`sudokooler-windows-x86_64.zip`):**
-Prefer a portable zip without an installer? Download `sudokooler-windows-x86_64.zip` from GitHub Releases (or build it locally with `python packaging/bundle_windows.py`), unzip it anywhere, and run **`sudokooler-tray.exe`** (which includes built-in **Run at Startup** and **Install PawnIO Driver...** options in the tray menu) or **`sudokooler.exe`** directly from a terminal.
+**Portable ZIP** — Extract the whole ZIP and run `sudokooler-tray.exe`. Click the tray icon to switch between °C and °F or turn on **Run at Startup**.
 
-**Manual Setup (building from source):**
-1. Install the signed **PawnIO** kernel driver from [pawnio.eu](https://pawnio.eu/).
-2. Download `AMDFamily17.bin` (AMD Ryzen Zen 1–5) or `IntelMSR.bin` (Intel Core/Xeon) from [namazso/PawnIO.Modules releases](https://github.com/namazso/PawnIO.Modules/releases).
-3. Place the `.bin` module in one of the checked locations:
-   - `C:\Program Files\PawnIO\modules\`
-   - `<exe_dir>\pawnio\`
-   - Or set `SUDOKOOLER_PAWNIO_MODULE` to the `.bin` path or directory.
-4. Run `sudokooler-tray.exe` or `sudokooler.exe` as Administrator (since Windows requires elevation to open `\\?\GLOBALROOT\Device\PawnIO`).
+### Linux
 
-> **Without PawnIO or elevation:** `sudokooler` still runs cleanly using Win32 PDH for live CPU usage and frequency, reporting `0.0°C` / `0W` for temperature and power.
+#### Debian, Ubuntu, and derivatives
 
-## Documentation
+Download the **`.deb` package** and open a terminal in the folder where you saved it. Run the following command to install it.
 
-- [Architecture Guide](docs/ARCHITECTURE.md) — data flow, module map, safety guardrails, and Go-to-Rust quick reference
-- [Adding a Protocol or Sensor Backend](docs/ADDING_A_PROTOCOL.md) — step-by-step expansion guide
+```bash
+sudo apt install ./sudokooler_*_amd64.deb
+```
 
-## AI Assistance Disclosure
+That takes care of USB permissions and starts sudokooler now and at boot on systems running systemd.
 
-This repository was bootstrapped and developed with assistance from **Google Antigravity** (agentic AI coding assistant), based on reverse-engineered SK700V USB HID captures.
+#### Other Linux distros
 
-## License
+If I don’t have a package for your distro, [grab the tarball](https://github.com/BGW-10/sudokooler/releases/latest/download/sudokooler-linux-x86_64.tar.gz). It includes the app, a udev rule for USB access, and a systemd service.
 
-MIT
+<details>
+<summary>Install the tarball on a system with systemd and udev</summary>
+
+Open a terminal in your downloads folder and run these commands.
+
+```bash
+tar -xzf sudokooler-linux-x86_64.tar.gz
+cd sudokooler-linux-x86_64
+sudo install -m 755 sudokooler /usr/local/bin/
+sudo install -m 644 99-sudokooler.rules /etc/udev/rules.d/
+sudo install -m 644 sudokooler.service /etc/systemd/system/
+sudo udevadm control --reload-rules
+sudo udevadm trigger --subsystem-match=hidraw
+sudo systemctl daemon-reload
+sudo systemctl enable --now sudokooler
+```
+
+Your display should start updating right away. If it stays blank, [check whether sudokooler can see your cooler](docs/CLI.md#identify-your-cooler).
+
+</details>
+
+## Contributing
+
+To request support for your cooler, [open an issue](https://github.com/BGW-10/sudokooler/issues/new?title=Device%20request%3A%20) and tell me which model you have.
+
+If you’d like to add support yourself, follow the [Adding a protocol guide](docs/ADDING_A_PROTOCOL.md) and submit a PR.
+
+## Guides
+
+Reading this in a downloaded bundle? [Browse the guides on GitHub](https://github.com/BGW-10/sudokooler/tree/main/docs).
+
+- [Use the command line](docs/CLI.md) to find your cooler, check sensor readings, or get JSON output.
+- [Build from source](docs/BUILDING.md) to try the latest changes or make an installer.
+- [Use the Rust library](docs/LIBRARY.md) to read sensors or drive a display from your own app.
+- [Explore the architecture](docs/ARCHITECTURE.md) to see how the pieces fit together.
+
+## License and credits
+
+[MIT](LICENSE). The original implementation used reverse-engineered SK700V USB reports and was developed with help from Google Antigravity.
