@@ -8,9 +8,7 @@ Shared by local developer builds and GitHub Actions (ci.yml / release.yml).
 from __future__ import annotations
 
 import argparse
-import fnmatch
-import json
-import os
+import hashlib
 from pathlib import Path
 import shutil
 import subprocess
@@ -22,6 +20,12 @@ import zipfile
 from version import read_cargo_version
 
 BUNDLE_NAME = "sudokooler-windows-x86_64"
+# Update each version and SHA-256 together from the corresponding GitHub release.
+SETUP_VERSION = "2.2.0"
+SETUP_SHA256 = "1f519a22e47187f70a1379a48ca604981c4fcf694f4e65b734aaa74a9fba3032"
+MODULES_VERSION = "0.2.12"
+MODULES_SHA256 = "09698897ce19b92f1043a2e322cfcf0b1fe823e0b576971b178a65244fb0af9d"
+
 DEFAULT_ISCC = Path(r"C:\Program Files (x86)\Inno Setup 6\ISCC.exe")
 
 
@@ -113,35 +117,14 @@ def validate_iss_offline(repo_root: Path) -> None:
         compile_installer(iss_path, "0.0.0-ci", stage, out_dir, require=True)
 
 
-def github_headers() -> dict[str, str]:
-    """Build GitHub API request headers, including GITHUB_TOKEN when available."""
-    headers = {"User-Agent": "sudokooler-release-bundler"}
-    token = os.environ.get("GITHUB_TOKEN")
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    return headers
-
-
-def get_release_asset(repo: str, pattern: str) -> tuple[str, str, str]:
-    """Return (tag_name, asset_name, download_url) for the first matching latest-release asset."""
-    url = f"https://api.github.com/repos/{repo}/releases/latest"
-    req = urllib.request.Request(url, headers=github_headers())
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        release = json.loads(resp.read().decode("utf-8"))
-
-    for asset in release.get("assets", []):
-        name = asset.get("name", "")
-        if fnmatch.fnmatch(name, pattern):
-            return release["tag_name"], name, asset["browser_download_url"]
-
-    raise RuntimeError(f"Could not find asset matching '{pattern}' in latest release of {repo}.")
-
-
-def download_file(url: str, dst: Path) -> None:
-    """Stream a remote file to `dst`."""
-    req = urllib.request.Request(url, headers=github_headers())
-    with urllib.request.urlopen(req, timeout=60) as resp, dst.open("wb") as out:
-        shutil.copyfileobj(resp, out)
+def download_verified(url: str, dst: Path, expected_sha256: str) -> None:
+    """Check the pinned digest before staging the installer or opening the module archive."""
+    with urllib.request.urlopen(url, timeout=60) as response:
+        data = response.read()
+    actual = hashlib.sha256(data).hexdigest()
+    if actual != expected_sha256:
+        raise RuntimeError(f"SHA-256 mismatch for {url}: expected {expected_sha256}, got {actual}")
+    dst.write_bytes(data)
 
 
 def write_zip(stage_dir: Path, zip_path: Path) -> None:
@@ -195,15 +178,21 @@ def main() -> int:
     pawnio_stage.mkdir(parents=True, exist_ok=True)
     installer_stage.mkdir(parents=True, exist_ok=True)
 
-    print("[2/4] Downloading latest PawnIO installer and CPU modules...")
-    setup_tag, setup_name, setup_url = get_release_asset("namazso/PawnIO.Setup", "PawnIO_setup*.exe")
-    download_file(setup_url, installer_stage / "PawnIO_setup.exe")
-    print(f"      Fetched {setup_name} ({setup_tag})")
+    print(f"[2/4] Verifying PawnIO installer {SETUP_VERSION} and modules {MODULES_VERSION}...")
+    download_verified(
+        f"https://github.com/namazso/PawnIO.Setup/releases/download/{SETUP_VERSION}/PawnIO_setup.exe",
+        installer_stage / "PawnIO_setup.exe",
+        SETUP_SHA256,
+    )
 
-    mod_tag, mod_name, mod_url = get_release_asset("namazso/PawnIO.Modules", "release_*.zip")
+    mod_name = f"release_{MODULES_VERSION.replace('.', '_')}.zip"
     with tempfile.TemporaryDirectory(prefix="sudokooler-mod-") as tmp:
         mod_zip = Path(tmp) / mod_name
-        download_file(mod_url, mod_zip)
+        download_verified(
+            f"https://github.com/namazso/PawnIO.Modules/releases/download/{MODULES_VERSION}/{mod_name}",
+            mod_zip,
+            MODULES_SHA256,
+        )
         with zipfile.ZipFile(mod_zip) as zf:
             for mod_file in ("AMDFamily17.bin", "IntelMSR.bin"):
                 member = next(
@@ -213,7 +202,7 @@ def main() -> int:
                 if not member:
                     raise RuntimeError(f"{mod_file} not found inside {mod_name}.")
                 (pawnio_stage / mod_file).write_bytes(zf.read(member))
-    print(f"      Extracted AMDFamily17.bin & IntelMSR.bin ({mod_tag})")
+    print(f"      Extracted AMDFamily17.bin & IntelMSR.bin ({MODULES_VERSION})")
 
     print(f"[3/4] Staging bundle files into '{stage_dir}'...")
     shutil.copy2(bin_path, stage_dir / "sudokooler.exe")
@@ -227,10 +216,10 @@ def main() -> int:
         "1. sudokooler (sudokooler.exe, sudokooler-tray.exe)\n"
         "   License: MIT\n"
         "   Source:  https://github.com/BGW-10/sudokooler\n\n"
-        f"2. PawnIO Driver Installer (installer\\PawnIO_setup.exe, version {setup_tag})\n"
+        f"2. PawnIO Driver Installer (installer\\PawnIO_setup.exe, version {SETUP_VERSION})\n"
         "   License: GPL-2.0\n"
         "   Source:  https://github.com/namazso/PawnIO\n\n"
-        f"3. PawnIO CPU Modules (pawnio\\AMDFamily17.bin, pawnio\\IntelMSR.bin, version {mod_tag})\n"
+        f"3. PawnIO CPU Modules (pawnio\\AMDFamily17.bin, pawnio\\IntelMSR.bin, version {MODULES_VERSION})\n"
         "   License: LGPL-2.1-or-later\n"
         "   Source:  https://github.com/namazso/PawnIO.Modules\n"
     )

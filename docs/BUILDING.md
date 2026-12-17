@@ -83,7 +83,9 @@ The search order is the environment override, `pawnio\` beside the executable, `
 python packaging/bundle_windows.py
 ```
 
-The script builds both executables, downloads the PawnIO installer and CPU modules, and creates `dist\sudokooler-windows-x86_64.zip`. Extract the whole ZIP to keep the modules beside the app. The tray’s **Install PawnIO Driver...** action opens the bundled installer when available.
+The script builds both executables, verifies the PawnIO downloads against pinned SHA-256 checksums, and creates `dist\sudokooler-windows-x86_64.zip`. Extract the whole ZIP to keep the modules beside the app. The tray’s **Install PawnIO Driver...** action opens the bundled installer when available.
+
+To update PawnIO, change the version and SHA-256 together in [the Windows bundler](../packaging/bundle_windows.py). Check the asset digest on the corresponding [installer release](https://github.com/namazso/PawnIO.Setup/releases) or [module release](https://github.com/namazso/PawnIO.Modules/releases).
 
 With Inno Setup 6 installed, the script also builds `dist\sudokooler-setup.exe`. Pass `--require-installer` to fail if the compiler is missing. The installer offers PawnIO setup and startup at sign-in.
 
@@ -93,10 +95,11 @@ From the repository root, run the same Rust checks as [CI](../.github/workflows/
 
 ```bash
 cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test --all-targets
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked --all-targets
+RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps --lib
 ```
 
-For packaging changes, run `python3 packaging/bundle_linux.py --validate-only` on Linux or `python packaging/bundle_windows.py --validate-iss-only` on Windows with Inno Setup. Both checks use temporary files and work offline.
+Run `python3 -m unittest discover -s packaging` to test release versioning and download verification. For packaging changes, run `python3 packaging/bundle_linux.py --validate-only` on Linux or `python packaging/bundle_windows.py --validate-iss-only` on Windows with Inno Setup. These checks use temporary files and work offline.
 
 For a quick USB inventory from the checkout, run `cargo run --bin sudokooler -- --list-devices`. See the [CLI guide](CLI.md) for the other commands.
